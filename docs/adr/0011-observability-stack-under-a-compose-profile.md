@@ -29,11 +29,11 @@ The stack lives in `compose.yaml` under the profile `observability`: OpenTelemet
 
 **Negative:**
 
-- Nothing is persisted. There are no named volumes, Prometheus data is on a tmpfs, and `make obs-down` drops the rest.
+- There are no named volumes: data is dropped when the containers are removed (`make obs-down`), and Prometheus data, on a tmpfs, is gone when its container restarts.
 - Grafana runs with anonymous Admin access. Loopback ports keep other machines out, and `GF_SERVER_ENFORCE_DOMAIN` makes Grafana answer only to the host name `127.0.0.1`, which closes DNS rebinding from a page in the local browser. Prometheus (read-only) and the collector accept any Host header. The setup must not be reused on a shared host.
 - The stack is pinned to the versions in `compose.yaml`. The configs use names of the pinned collector (`otlp_grpc`, `otlp_http`, `queue_batch`), and Grafana 13.4 already warns that the anonymous Admin role is deprecated.
-- The collector is one more hop that can lose data. It queues in memory under a `memory_limiter`, so a long outage of Tempo or Loki can drop data. A 31 s outage of Tempo lost nothing; longer ones were not tried.
-- On Linux, `host-gateway` is the Docker bridge address, so Prometheus reaches a dev server only when it listens beyond loopback (`make run BIND_HOST=0.0.0.0`), which exposes the dev server and `/metrics` to the local network. This follows from how `host-gateway` works; it was not run on Linux.
+- The collector is one more hop that can lose data. It queues in memory under a `memory_limiter`, so a long outage of Tempo or Loki can drop data. A 31 s outage of Tempo lost nothing; longer ones and a Loki outage were not tried.
+- On Linux, `host-gateway` is the Docker bridge address, so a dev server on loopback should not be reachable from the Prometheus container; it has to listen beyond loopback, for example `make run BIND_HOST=0.0.0.0`, which exposes the dev server and `/metrics` to the local network. This follows from how `host-gateway` works; it was not run on Linux.
 - Only Prometheus and Grafana have healthchecks (the other images have no shell), so `make obs-up` cannot see a collector, Tempo or Loki that exits right after the start.
 
 **Neutral:**
@@ -44,4 +44,4 @@ The stack lives in `compose.yaml` under the profile `observability`: OpenTelemet
 
 1. **Grafana Alloy or Promtail reading container logs.** Rejected: the app runs on the host, so there are no container logs to read, and the OTLP logs already carry `trace_id`, so there is nothing to parse or match.
 2. **The stack in the default compose, without a profile.** Rejected: five more containers on every `make up`, for work that does not need them.
-3. **Prometheus remote write or OTLP metrics through the collector.** Rejected: see [ADR-0010](0010-prometheus-metrics-endpoint.md). Metrics are pulled from `/metrics` and work without a collector.
+3. **OTLP metrics through the collector, or Prometheus remote write.** OTLP metrics: rejected, see [ADR-0010](0010-prometheus-metrics-endpoint.md); metrics are pulled from `/metrics` and work without a collector. Remote write, which ADR-0010 does not discuss: rejected because Prometheus is in the stack and already scrapes `/metrics`, so pushing the same samples would add a sender between the app and Prometheus for nothing a scrape does not give.

@@ -61,7 +61,8 @@ Locally, the app runs **outside compose** for hot reload: `make run`. To send te
 Prometheus runs in a container and scrapes the app at `host.docker.internal:8000/metrics`; the service has `extra_hosts: host.docker.internal:host-gateway` so that the name resolves on Linux too.
 
 - **OrbStack** (where this was run): `host.docker.internal` is forwarded to the host loopback, so a dev server bound to `127.0.0.1` (the `make run` default) is reached and the target is `up`.
-- **Linux**: `host-gateway` is the address of the Docker bridge (for example `172.17.0.1`), not loopback. A dev server on `127.0.0.1` is not reachable from the container, and the target would be `down`; a host firewall can block it as well. Start it with `make run BIND_HOST=0.0.0.0` (the variable is `BIND_HOST`, the default is `127.0.0.1`). That listens on every interface, so it exposes the dev server and `/metrics` to the local network. This case is reasoned from how `host-gateway` works and was not run.
+- **Linux**: `host-gateway` is the address of the Docker bridge (for example `172.17.0.1`), not loopback. A dev server on `127.0.0.1` is not reachable from the container, and the target would be `down`; a host firewall can block it as well. The dev server has to listen beyond loopback, for example `make run BIND_HOST=0.0.0.0` (the variable is `BIND_HOST`, the default is `127.0.0.1`). That listens on every interface, so it exposes the dev server and `/metrics` to the local network. This case is reasoned from how `host-gateway` works and was not run, and binding to the bridge address alone was not tried.
+- **Docker Desktop for Mac** was not tried.
 
 The stack keeps no data across a removal: there are no named volumes, Prometheus data is on a 256 MiB tmpfs, and `make obs-down` drops the rest. The PostgreSQL volume is separate and untouched. The Grafana setup is local only (anonymous Admin), see [Security](security.md#local-observability-stack).
 

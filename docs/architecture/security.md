@@ -178,7 +178,7 @@ The compose profile `observability` (see [Observability](observability.md#the-lo
 
 Prometheus (read-only: the lifecycle and admin APIs are off, `/-/reload` answers 403) and the collector accept any Host header. Tempo and Loki publish nothing and have no authentication, and the collector accepts any OTLP data. Do not publish these ports, and do not reuse this setup on a shared host or in a deployment.
 
-The one setting that widens the exposure is `make run BIND_HOST=0.0.0.0`, needed on Linux so that Prometheus in a container can reach the dev server: it makes the dev server and its unauthenticated `/metrics` reachable from the local network. The stack is pinned to the image versions in `compose.yaml` (Grafana 13.4 logs a deprecation warning for the anonymous Admin role, and a later version may restrict it).
+The one setting that widens the exposure is on the Linux side. On Linux (reasoned from how `host-gateway` works, not run) the dev server must listen beyond loopback so that Prometheus in a container can reach it, for example `make run BIND_HOST=0.0.0.0`, which makes the dev server and its unauthenticated `/metrics` reachable from the local network. The stack is pinned to the image versions in `compose.yaml` (Grafana 13.4 logs a deprecation warning for the anonymous Admin role, and a later version may restrict it).
 
 ## Input Validation
 

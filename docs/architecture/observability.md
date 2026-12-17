@@ -23,7 +23,7 @@ The stack ([ADR-0011](../adr/0011-observability-stack-under-a-compose-profile.md
 | `LOGGER__DEBUG` | `false` | Colored console output instead of JSON; also shows bound parameters in SQLAlchemy error messages (hidden otherwise) |
 | `APP__NAME` | `fastapi-ecommerce-api` | The `service.name` of the API; the worker is `{name}-worker` |
 
-With the endpoint unset nothing is installed: no providers, exporters, instrumentation or export threads, and the log chain has no export step. This was checked at the network level: with a receiver listening on port 4318 and the endpoint unset, two rounds of 33 requests produced no OTLP request; thread names were not inspected. A value that is not a valid URL fails at startup with the other settings errors. The app has no setting of its own for OTLP headers or TLS: the exporters read the standard `OTEL_EXPORTER_OTLP_*` variables, see [Headers and TLS](#headers-and-tls). Metrics need no configuration.
+With the endpoint unset nothing is installed: no providers, exporters, instrumentation or export threads, and the log chain has no export step. This was checked at the network level: with a receiver listening on port 4318 and the endpoint unset, two rounds of 33 requests produced no OTLP request; thread names were not inspected. A value that is not a valid URL fails at startup with the other settings errors. The app has no setting of its own for OTLP headers or TLS: the exporters read the standard `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_CERTIFICATE` variables (and their per-signal forms) from the environment, while `OTEL_EXPORTER_OTLP_ENDPOINT` and the timeout variables are ignored, see [Headers and TLS](#headers-and-tls). Metrics need no configuration.
 
 ## Logging: structlog
 
@@ -96,17 +96,18 @@ Checked with a real `make worker` and `make scheduler` against the stack:
 
 - The sweep trace is in Tempo under the service `fastapi-ecommerce-api-worker`, its children are only SQL spans, and the `orders.expired` log records carry the trace id of the sweep (2 of 2 sweeps).
 - No Redis span appeared in 30 minutes of polling.
-- The scheduler exports nothing: Tempo knows only the API and the worker service.
+- The scheduler exports nothing, even with `TELEMETRY__ENDPOINT` set on it: Tempo knows only the API and the worker service.
 - A SIGTERM 0.05 s after a sweep span ended, well inside the 5 s batch delay, stopped the process 0.8 s later, and the trace and the log record of that sweep were in Tempo and Loki: the shutdown flush works in a real worker.
 
 ### Dead collector and shutdown
 
-Both exporters use a 2 second timeout (the SDK default is 10 s, and no `OTEL_EXPORTER_OTLP_*TIMEOUT` variable changes it: the explicit value wins) and both batch queues hold 512 items. A dead collector does not fail requests or startup: export runs on the batch threads, and what does not fit in a queue is dropped. On shutdown each provider flushes its queue, traces first and then logs, and one export attempt is capped at 2 s. Measured with 3000 spans and 3000 log records queued, whole process, real exporters, no traffic:
+Both exporters use a 2 second timeout (the SDK default is 10 s, and no `OTEL_EXPORTER_OTLP_*TIMEOUT` variable changes it: the explicit value wins) and both batch queues hold 512 items. A dead collector does not fail requests or startup: export runs on the batch threads, and what does not fit in a queue is dropped. On shutdown each provider flushes its queue, traces first and then logs, and one export attempt is capped at 2 s. Time from the stop signal to the end of the whole process with real exporters, one setup per row:
 
-| Collector | Shutdown |
-|-----------|----------|
-| closed port (connection refused) | 1.1 s and 2.3 s in two runs |
-| blackhole (accepts, never answers) | about 4 s (4.18 to 4.28 s in 7 runs of a local uvicorn stopped 1 s after 3 requests) |
+| Collector | Setup | Shutdown |
+|-----------|-------|----------|
+| closed port (connection refused) | 3000 spans and 3000 log records queued (the dead-collector test), two runs | 1.1 s and 2.3 s |
+| blackhole (accepts, never answers) | the same 3000 spans and 3000 log records | about 4 s |
+| blackhole | a local uvicorn stopped 1 s after 3 requests, 7 runs: 2 plain and 5 with an `OTEL_EXPORTER_OTLP_*TIMEOUT` variable set, which has no effect | 4.18 to 4.28 s |
 
 Under traffic it takes longer: an export is usually in flight when shutdown begins, the span provider waits for it (up to 2 s) and only then flushes its queue (up to 2 s more), and the log provider follows. `docker stop` of the API image under load (20 connections, `docker stop` at second 5 of 8, Docker 29.8.2 on OrbStack):
 
@@ -188,7 +189,7 @@ Readiness checks the database only, on purpose. A Redis outage fails open: catal
 
 - **Exceptions are exported as they are.** `mask_secrets` only masks event fields. Exception messages and stack traces reach OTLP unmasked in log records (`exc_info`) and as `exception` events on spans that SQLAlchemy, Redis and the sweep mark as failed. FastAPI's own server span does not record exceptions. SQLAlchemy hides bound parameters in error messages unless `LOGGER__DEBUG` is true, so keep debug off wherever the endpoint is set.
 - **Probe and scrape logs are still exported.** `request.completed` for `/health/*` and `/metrics` is logged and exported; only the span and the metrics skip them. With Prometheus scraping every 15 s, an idle API shows one log line per scrape in the dashboard's Logs panel.
-- **Queues drop under pressure.** A slow or dead collector fills the 512-item queues and the rest is dropped. Load alone can do it too, with a live collector on the same machine: at 265 to 313 requests/s of `GET /api/v1/products?limit=20` (three 30 s runs), 0.94 to 1.22% of the request traces were missing in Tempo while Loki had 100% of the `request.completed` records. The SDK logged `Queue full, dropping Span.` only 2 to 3 times per run, so that line is not a count of what was lost. Queue sizes and batch settings were not tuned.
+- **Queues drop under pressure.** A slow or dead collector fills the 512-item queues and the rest is dropped. Load alone can do it too, with a live collector on the same machine: at 265 to 313 requests/s of `GET /api/v1/products?limit=20` (three 30 s runs, 50 connections, rate limit off), 0.94 to 1.22% of the request traces were missing in Tempo while Loki had 100% of the `request.completed` records. The SDK logged `Queue full, dropping Span.` 2 to 3 times per run, which fits an overflow of the span queue, but the loss was not localized: the collector and Tempo were not ruled out. That line is not a count of what was lost either. Queue sizes and batch settings were not tuned.
 - **The cost of telemetry under load is not established.** Interleaved runs of the same request with telemetry off, with the collector up and with a dead collector (3 runs of 30 s each, 50 keep-alive connections, one uvicorn process, rate limit off, client on the same machine, Apple M1 Pro with 10 cores) gave 212.6 to 264.4, 265.4 to 313.2 and 215.0 to 342.5 requests/s. The spread inside one configuration is as large as the difference between configurations, so no cost is claimed, and the metrics middleware, which has no switch, is in all three. `ab` was tried first and its numbers were discarded: uvicorn closed every connection it opened with keep-alive, and 3 of 12 runs aborted with timeouts that came from the client setup.
 - **`DeprecationWarning` from FastAPI.** FastAPI 0.159.1 imports `opentelemetry._logs`, which OTel 1.46 deprecates. It shows as one warning in the pytest run, is hidden by Python's default filters elsewhere, and becomes an import error only if OTel removes the module before FastAPI moves. The app's own code uses `opentelemetry.logs`.
 - **Metrics:** per process, and `/metrics` is unauthenticated, see [Metrics](#metrics-prometheus).
@@ -207,7 +208,9 @@ TELEMETRY__ENDPOINT=http://localhost:4318 make worker  # optional: worker traces
 
 Instead of the variable, uncomment the `TELEMETRY__ENDPOINT` line in `.env` (it is in `.env.example`). The first `make obs-up` pulls the five images. Then open Grafana at http://127.0.0.1:3000 (the dashboard "E-commerce API" in the folder "E-commerce"; `http://localhost:3000` redirects there, because Grafana answers only to the host name `127.0.0.1`) and Prometheus at http://127.0.0.1:9090. `make obs-down` removes the five stack containers and keeps PostgreSQL and Redis; `make down` removes everything.
 
-The API runs on the host, so Prometheus (in a container) scrapes it at `host.docker.internal:8000/metrics`. That works with the default dev server on `127.0.0.1` on OrbStack, where this was run. On Linux the dev server has to listen on the Docker bridge address: `make run BIND_HOST=0.0.0.0`, which also exposes the dev server and `/metrics` to the local network. The Linux case is reasoned from how `host-gateway` works, it was not run. Details: [Deployment](deployment.md#docker-compose).
+The API runs on the host, so Prometheus (in a container) scrapes it at `host.docker.internal:8000/metrics`. That works with the default dev server on `127.0.0.1` on OrbStack, where this was run. On Linux the dev server has to listen beyond loopback, because `host-gateway` is the Docker bridge address: for example `make run BIND_HOST=0.0.0.0`, which also exposes the dev server and `/metrics` to the local network. The Linux case is reasoned from how `host-gateway` works, it was not run, and binding to the bridge address alone was not tried. Details: [Deployment](deployment.md#docker-compose).
+
+If port 3000, 9090 or 4318 is already in use on the host, the URL may reach the other process. On OrbStack, with a host process on `127.0.0.1:3000`, `make obs-up` exited 0 and Grafana was healthy, but the URL served the other process. On Docker Engine the publish is expected to fail with "address already in use" (not run).
 
 ### Services
 
@@ -219,7 +222,7 @@ The API runs on the host, so Prometheus (in a container) scrapes it at `host.doc
 | `prometheus` | `prom/prometheus:v3.17.0` | scrapes `/metrics` every 15 s (job `ecommerce-api`) | `127.0.0.1:9090` |
 | `grafana` | `grafana/grafana:13.4.0` | datasources and the dashboard, provisioned from files | `127.0.0.1:3000` |
 
-Every published port is bound to `127.0.0.1`. The images are pinned: Grafana 13.4 logs a deprecation warning for the anonymous Admin role (`auth.anonymous.org_role`), it still works in this version, and a later version may limit anonymous users to Viewer, so the stack stays on the pinned version.
+Every published port is bound to `127.0.0.1`. The images are pinned to tags (a tag can be moved): Grafana 13.4 logs a deprecation warning for the anonymous Admin role (`auth.anonymous.org_role`), it still works in this version, and a later version may limit anonymous users to Viewer, so the stack stays on the pinned version.
 
 ```
 app, worker --OTLP/HTTP :4318--> otel-collector --OTLP gRPC--------------------> tempo
@@ -256,14 +259,15 @@ Things to know when reading it:
 - With no traffic in the range the 5xx ratio shows "no traffic" and the quantile panels show gaps.
 - The traces table holds at most 20 traces: with All selected and many slow API traces (a load test filled it), the worker's traces can be pushed out; select the worker to see them.
 - `tests/test_dashboard.py` checks the metric names, label names and datasource uids of the dashboard; what the panels show was checked live against the running stack, with and without traffic.
-- The dashboard is provisioned from the JSON file and cannot be saved from the UI. A running Grafana picks up an edited JSON in about 10 s, but the dashboard provider file is read only when Grafana starts: after it changes, run `make obs-down && make obs-up`.
+- A flat zero can also mean that the app is not being scraped. With the target down, the 429 panel shows 0 (`or vector(0)`), "Orders created in range" shows 0 and the 5xx ratio says "no traffic"; no panel shows `up`. Check Prometheus under Status, Targets (http://127.0.0.1:9090/targets).
+- The dashboard is provisioned from the JSON file and cannot be saved from the UI. A running Grafana picks up an edited dashboard JSON in about 10 s. After changing any other file under `observability/`, run `make obs-down && make obs-up`: that was measured for the dashboard provider file, which is read when Grafana starts; that the datasource provisioning and the collector, Tempo, Loki and Prometheus configs are also read only at start is reasoned, not run.
 
 ### What the stack does not cover
 
-- **No persistence.** There are no named volumes: Prometheus data is on a 256 MiB tmpfs, Tempo, Loki and Grafana keep theirs in the container's own filesystem. `make obs-down` drops all of it (the PostgreSQL volume is separate and untouched), and a restart of the Prometheus container empties its data. There are no retention settings.
+- **No persistence.** There are no named volumes: Prometheus data is on a 256 MiB tmpfs, Tempo, Loki and Grafana keep theirs in the container's own filesystem, so a stop and start of those containers should keep it (reasoned from the config, not run). Data is dropped when the containers are removed: `make obs-down` drops all of it (the PostgreSQL volume is separate and untouched). A restart of the Prometheus container empties its data. There are no retention settings.
 - **No alert rules, no span metrics** (the Tempo metrics generator is off), no exemplars: metrics are not linked to traces.
 - **No authentication:** Grafana is anonymous Admin, Loki and Tempo have no authentication, and the collector's OTLP port accepts anything. All of it is reachable from the local machine only.
-- **Outages longer than 31 s were not tried.** The collector holds queued data in memory under its `memory_limiter`, so a long outage of Tempo or Loki can drop data. A Tempo that was stopped for 31 s lost nothing, see [Dead collector and shutdown](#dead-collector-and-shutdown).
+- **Only one backend outage was tried: Tempo, for 31 s.** It lost nothing, see [Dead collector and shutdown](#dead-collector-and-shutdown). A longer outage and a Loki outage were not tried. The collector holds queued data in memory under its `memory_limiter`, so a long outage of Tempo or Loki can drop data.
 
 ## Correlation
 
