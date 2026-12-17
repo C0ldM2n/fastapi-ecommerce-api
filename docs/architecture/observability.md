@@ -19,6 +19,7 @@ The stack ([ADR-0011](../adr/0011-observability-stack-under-a-compose-profile.md
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `TELEMETRY__ENDPOINT` | unset | OTLP/HTTP base URL of the collector, for example `http://localhost:4318`. Traces go to `{endpoint}/v1/traces`, logs to `{endpoint}/v1/logs`. Unset or empty turns trace and log export off. |
+| `TELEMETRY__TRACE_SAMPLE_RATIO` | `1.0` | Share of new traces that are kept, from `0` to `1` (`1.0` keeps all); logs and metrics are never sampled, see [Sampling](#sampling). A number outside the range, or an empty value, stops the app at startup: leave the variable unset or give a number. |
 | `LOGGER__LEVEL` | `INFO` | Minimum level of structlog events, for stdout and OTLP alike |
 | `LOGGER__DEBUG` | `false` | Colored console output instead of JSON; also shows bound parameters in SQLAlchemy error messages (hidden otherwise) |
 | `APP__NAME` | `fastapi-ecommerce-api` | The `service.name` of the API; the worker is `{name}-worker` |
@@ -51,7 +52,7 @@ log.info("order.created", order_id=order.id, user_id=user.id, total=str(order.to
 
 ### Trace ids in logs
 
-`add_trace_context` adds `trace_id` (32 hex) and `span_id` (16 hex) to the event when a span is current, so the stdout JSON of a request carries the ids of its request span. Outside a span (for example at startup) it adds nothing.
+`add_trace_context` adds `trace_id` (32 hex) and `span_id` (16 hex) to the event when a span is current, so the stdout JSON of a request carries the ids of its request span. Outside a span (for example at startup) it adds nothing. A request that [sampling](#sampling) dropped still has these ids, but Tempo has no spans for them.
 
 ### OTLP log export
 
@@ -98,6 +99,20 @@ Checked with a real `make worker` and `make scheduler` against the stack:
 - No Redis span appeared in 30 minutes of polling.
 - The scheduler exports nothing, even with `TELEMETRY__ENDPOINT` set on it: Tempo knows only the API and the worker service.
 - A SIGTERM 0.05 s after a sweep span ended, well inside the 5 s batch delay, stopped the process 0.8 s later, and the trace and the log record of that sweep were in Tempo and Loki: the shutdown flush works in a real worker.
+
+### Sampling
+
+`TELEMETRY__TRACE_SAMPLE_RATIO` sets the share of traces that are kept; the default `1.0` keeps all of them. This is head sampling in the app: the decision is made when a trace starts, by `ParentBasedTraceIdRatio` on the tracer provider, and a trace that is not kept is not exported.
+
+- **The rule.** A request or task without a parent is kept when the lower 64 bits of its trace id are below `ratio * 2**64`: `0` keeps none and `1` keeps all (20000 root spans each: 0 and 20000 recorded). A request that arrives with a `traceparent` follows its caller: a sampled caller is kept even at ratio `0`, an unsampled one is dropped even at `1.0`, so anything in front of the API that always sets the sampled flag overrides the ratio.
+- **API and worker.** Both read the same setting; there is no separate worker ratio. The worker's sweep span is a root span and follows the ratio: at ratio `0` a real worker produced no sweep trace in Tempo while its `orders.expired` log record arrived in Loki, and with the ratio unset the sweep traces came back. The scheduler exports nothing.
+- **Logs and metrics are not sampled.** At ratio `0.1`, two runs of 500 requests each: all 500 `request.completed` records in Loki both times, and `/metrics` counted every request. At ratio `0`, 200 requests: 200 records in Loki, 200 counted in `/metrics`, 0 traces in Tempo.
+- **Counts are not exact.** At ratio `0.1`, two runs of 500 requests gave 39 and 51 traces in Tempo (50 expected; the number is binomial, standard deviation about 6.7).
+- **A log line can carry a trace id that Tempo does not have.** A request that is not kept still has a trace id and a span id (its span exists but does not record), so its log lines carry them, and "View trace" in Grafana opens an empty trace. Looked up by id in Tempo, an unsampled request answered 200 with 0 spans and a sampled one returned 6 spans.
+- **The standard sampler variables are ignored.** `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` do nothing, because the sampler is passed to the provider explicitly (a test sets `OTEL_TRACES_SAMPLER=always_off` and the span is still exported). Use the setting.
+- **Errors and slow requests are sampled like the rest.** The decision comes before the outcome is known. Keeping every error and every slow trace is tail sampling: it needs the `tail_sampling` processor of the collector contrib distribution (the stack runs the core `otel/opentelemetry-collector` image) and is not set up here.
+
+No ratio is recommended: the default keeps every trace, which suits a local stack. A lower ratio reduces the span loss described in [Limits](#limits-and-known-gaps): ratio `1.0` lost 1.25% of the request traces at a median of 289 requests/s, and ratio `0.1` lost 0.15% of the traces it kept at a median of 329.
 
 ### Dead collector and shutdown
 
@@ -189,7 +204,10 @@ Readiness checks the database only, on purpose. A Redis outage fails open: catal
 
 - **Exceptions are exported as they are.** `mask_secrets` only masks event fields. Exception messages and stack traces reach OTLP unmasked in log records (`exc_info`) and as `exception` events on spans that SQLAlchemy, Redis and the sweep mark as failed. FastAPI's own server span does not record exceptions. SQLAlchemy hides bound parameters in error messages unless `LOGGER__DEBUG` is true, so keep debug off wherever the endpoint is set.
 - **Probe and scrape logs are still exported.** `request.completed` for `/health/*` and `/metrics` is logged and exported; only the span and the metrics skip them. With Prometheus scraping every 15 s, an idle API shows one log line per scrape in the dashboard's Logs panel.
-- **Queues drop under pressure.** A slow or dead collector fills the 512-item queues and the rest is dropped. Load alone can do it too, with a live collector on the same machine: at 265 to 313 requests/s of `GET /api/v1/products?limit=20` (three 30 s runs, 50 connections, rate limit off), 0.94 to 1.22% of the request traces were missing in Tempo while Loki had 100% of the `request.completed` records. The SDK logged `Queue full, dropping Span.` 2 to 3 times per run, which fits an overflow of the span queue, but the loss was not localized: the collector and Tempo were not ruled out. That line is not a count of what was lost either. Queue sizes and batch settings were not tuned.
+- **Queues drop under pressure.** A slow or dead collector fills the 512-item queues and the rest is dropped. Load alone does it too, with a live collector on the same machine. Eight runs of 20000 `GET /api/v1/products?limit=20` over 50 connections (rate limit off, ratio `1.0`, 179.8 to 387.5 requests/s, median 289.4) had 0.84% to 1.57% of the request traces missing in Tempo, 1.25% in total (2196 of 175999), while Loki had every `request.completed` record. With ratio `0.1` (238.2 to 353.9 requests/s) 0 to 5 of about 2200 kept traces per run were missing, 0.15% in total (26 of 17598), and the logs were again complete. See [Sampling](#sampling).
+  - **Cause.** The queue holds 512 items (`MAX_QUEUE_SIZE` in `core/observability/telemetry.py`) and the export batch size is the SDK default, also 512. In the installed SDK (opentelemetry-sdk 1.46.1) a span is dropped when the queue is at its maximum, and the export thread is woken when the queue length reaches the batch size. With both at 512 the thread is woken only when the queue is already full.
+  - **The log line.** A `Queue full, dropping Span.` line in the app's output means some spans were dropped. It is not a count: the SDK logs it at most once per 20 s. The runs above had 5 to 7 such lines per run at ratio `1.0` and 3 to 5 at `0.1`, and none said `Log`.
+  - **Why the sizes stay.** Shutdown drains the queue at one export attempt per batch. A smaller batch size (256) or a bigger queue (1024) would mean two attempts per signal, and with a dead collector each attempt takes up to 2 s: by that arithmetic (not measured) `docker stop` of a loaded API would go from 5.3 to 5.8 s to about 9 to 10 s, at the edge of the 10 s grace period. Removing the loss without that cost is a design change (shutting the two providers down in parallel, or a separate shutdown timeout) and is not made. A lower ratio reduces the loss but does not remove it.
 - **The cost of telemetry under load is not established.** Interleaved runs of the same request with telemetry off, with the collector up and with a dead collector (3 runs of 30 s each, 50 keep-alive connections, one uvicorn process, rate limit off, client on the same machine, Apple M1 Pro with 10 cores) gave 212.6 to 264.4, 265.4 to 313.2 and 215.0 to 342.5 requests/s. The spread inside one configuration is as large as the difference between configurations, so no cost is claimed, and the metrics middleware, which has no switch, is in all three. `ab` was tried first and its numbers were discarded: uvicorn closed every connection it opened with keep-alive, and 3 of 12 runs aborted with timeouts that came from the client setup.
 - **`DeprecationWarning` from FastAPI.** FastAPI 0.159.1 imports `opentelemetry._logs`, which OTel 1.46 deprecates. It shows as one warning in the pytest run, is hidden by Python's default filters elsewhere, and becomes an import error only if OTel removes the module before FastAPI moves. The app's own code uses `opentelemetry.logs`.
 - **Metrics:** per process, and `/metrics` is unauthenticated, see [Metrics](#metrics-prometheus).
