@@ -8,7 +8,7 @@ processors:
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
-  batch: {}
+  queue_batch: {}
 
 exporters:
   otlp_grpc:
@@ -23,9 +23,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, queue_batch]
       exporters: [otlp_grpc]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, queue_batch]
       exporters: [otlp_http]
