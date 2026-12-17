@@ -1,11 +1,21 @@
 from pathlib import Path
+import re
 from typing import Any
 
 import yaml
 
 COMPOSE = Path(__file__).parent.parent / "compose.yaml"
 MAKEFILE = Path(__file__).parent.parent / "Makefile"
+PROMETHEUS = Path(__file__).parent.parent / "observability" / "prometheus.yml"
 OBSERVABILITY = {"otel-collector", "tempo", "loki", "prometheus", "grafana"}
+# APP_PORT is not published by compose: `make run` listens on it, Prometheus scrapes it.
+PORT_VARIABLES = {
+    "POSTGRES_PORT": 5432,
+    "REDIS_PORT": 6379,
+    "OTLP_PORT": 4318,
+    "PROMETHEUS_PORT": 9090,
+    "GRAFANA_PORT": 3000,
+}
 
 
 def _services() -> dict[str, dict[str, Any]]:
@@ -36,13 +46,53 @@ def test_observability_services_are_profile_only() -> None:
     assert not other_profiles
 
 
-def test_published_ports_are_loopback_only() -> None:
+def test_published_ports_are_loopback_only_and_movable_by_env() -> None:
     ports = [
-        port for service in _services().values() for port in service.get("ports", [])
+        str(port) for service in _services().values() for port in service.get("ports", [])
     ]
+    pattern = re.compile(r"127\.0\.0\.1:\$\{(\w+):-(\d+)\}:(\d+)")
 
-    assert ports
-    assert all(str(port).startswith("127.0.0.1:") for port in ports)
+    # Each default is the port the container listens on, so a plain `up` is unchanged.
+    published = {}
+    for port in ports:
+        match = pattern.fullmatch(port)
+        assert match, port
+        name, default, container_port = match.groups()
+        assert default == container_port, port
+        published[name] = int(default)
+
+    assert published == PORT_VARIABLES
+
+
+def test_grafana_redirect_follows_the_published_port() -> None:
+    grafana = _services()["grafana"]
+
+    assert (
+        grafana["environment"]["GF_SERVER_ROOT_URL"]
+        == "http://127.0.0.1:${GRAFANA_PORT:-3000}/"
+    )
+    # Inside the container the port never changes.
+    assert "http://127.0.0.1:3000/api/health" in grafana["healthcheck"]["test"]
+
+
+def test_prometheus_scrapes_the_app_on_the_published_port() -> None:
+    compose = yaml.safe_load(COMPOSE.read_text())
+    prometheus = yaml.safe_load(PROMETHEUS.read_text())
+
+    targets = [c["content"] for c in compose["configs"].values()]
+    mounted = {mount["source"] for mount in compose["services"]["prometheus"]["configs"]}
+
+    assert any("host.docker.internal:${APP_PORT:-8000}" in content for content in targets)
+    assert mounted == set(compose["configs"])
+    assert "file_sd_configs" in prometheus["scrape_configs"][0]
+    assert "8000" not in PROMETHEUS.read_text()
+
+
+def test_make_run_listens_on_app_port() -> None:
+    makefile = MAKEFILE.read_text()
+
+    assert "APP_PORT ?= 8000" in makefile
+    assert "--port $(APP_PORT)" in makefile
 
 
 def test_images_have_an_explicit_tag_that_is_not_latest() -> None:
