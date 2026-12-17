@@ -4,6 +4,7 @@ from typing import Any
 import yaml
 
 COMPOSE = Path(__file__).parent.parent / "compose.yaml"
+MAKEFILE = Path(__file__).parent.parent / "Makefile"
 OBSERVABILITY = {"otel-collector", "tempo", "loki", "prometheus", "grafana"}
 
 
@@ -42,3 +43,20 @@ def test_published_ports_are_loopback_only() -> None:
 
     assert ports
     assert all(str(port).startswith("127.0.0.1:") for port in ports)
+
+
+def test_images_have_an_explicit_tag_that_is_not_latest() -> None:
+    unpinned = []
+    for name, service in _services().items():
+        _, _, tag = service["image"].rpartition(":")
+        if not tag or "/" in tag or tag == "latest":
+            unpinned.append(name)
+
+    assert not unpinned
+
+
+def test_makefile_names_every_observability_service() -> None:
+    # obs-down lists the services; one it does not know would keep running after it.
+    makefile = MAKEFILE.read_text()
+
+    assert {name for name in OBSERVABILITY if name not in makefile} == set()

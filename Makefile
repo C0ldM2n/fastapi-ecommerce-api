@@ -11,11 +11,10 @@ up:
 down:
 	docker compose --profile "*" down
 
-# Everything `make up` starts, plus the collector, Tempo, Loki, Prometheus and Grafana.
 obs-up:
 	docker compose --profile observability up -d --wait
 
-# Removes only the observability containers; postgres and redis keep running.
+# Keeps postgres and redis running; `make down` removes everything, profile services included.
 obs-down:
 	docker compose rm --stop --force --volumes otel-collector tempo loki prometheus grafana
 
@@ -28,8 +27,11 @@ revision:
 admin:
 	uv run python -m ecommerce.cli create-admin "$(email)"
 
+# Linux needs `make run HOST=0.0.0.0` for the Prometheus scrape; that exposes the dev server and /metrics to the LAN.
+HOST ?= 127.0.0.1
+
 run:
-	uv run fastapi dev src/ecommerce/main.py
+	uv run fastapi dev src/ecommerce/main.py --host $(HOST)
 
 worker:
 	uv run taskiq worker ecommerce.core.tasks:broker ecommerce.modules.orders.tasks

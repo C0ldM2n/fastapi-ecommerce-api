@@ -59,9 +59,15 @@ services:
     # The image declares /prometheus as a volume; without this mount every `make down`
     # leaves an anonymous volume behind. Metrics also reset when the container restarts.
     tmpfs:
-      - /prometheus:mode=1777
+      - /prometheus:mode=1777,size=256m
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    # Makes `up --wait` wait for readiness and fail when the container dies.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   grafana:
     image: grafana/grafana:13.4.0
@@ -77,6 +83,11 @@ services:
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   postgres-data:
