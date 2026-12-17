@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 >
-> Exists today: a multi-stage uv `Dockerfile` (non-root user, no migrations on startup), `compose.yaml` with PostgreSQL and Redis, `make up`, `make down`, `make migrate`, `make run`, `make worker`, `make scheduler` (the production process layout is documented, not yet a manifest), and GitHub Actions CI in `.github/workflows/ci.yml` (`uv sync --locked`, `make check`, `make test`, docker build).
+> Exists today: a multi-stage uv `Dockerfile` (non-root user, no migrations on startup), `compose.yaml` with PostgreSQL and Redis and, under the profile `observability`, a local observability stack, `make up`, `make down`, `make obs-up`, `make obs-down`, `make migrate`, `make run`, `make worker`, `make scheduler` (the production process layout is documented, not yet a manifest), and GitHub Actions CI in `.github/workflows/ci.yml` (`uv sync --locked`, `make check`, `make test`, a validation of the compose profile, docker build).
 
 ## Dockerfile
 
@@ -33,19 +33,37 @@ The [rate limiter](rate-limiting.md) keys on the client address that uvicorn put
 
 ## Docker Compose
 
-[`compose.yaml`](../../compose.yaml) runs the dependencies for local development. Today it has PostgreSQL and Redis. The observability stack is planned for the next change and adds:
+[`compose.yaml`](../../compose.yaml) runs the dependencies for local development, and, under the profile `observability`, a local observability stack. The default start is unchanged: `make up` and `docker compose up` start PostgreSQL and Redis and nothing else.
 
-| Service | Purpose |
-|---------|---------|
-| `otel-collector` | receives OTLP traces and logs from the app |
-| `tempo` | traces |
-| `loki` | logs |
-| `prometheus` | metrics, scrapes `/metrics` |
-| `grafana` | dashboards with log and trace correlation |
+| Service | Profile | Purpose | Published on the host |
+|---------|---------|---------|-----------------------|
+| `postgres` | default | database | `127.0.0.1:5432` |
+| `redis` | default | cache, broker, rate limiter | `127.0.0.1:6379` |
+| `otel-collector` | `observability` | receives OTLP/HTTP traces and logs from the app, forwards them to Tempo and Loki | `127.0.0.1:4318` |
+| `tempo` | `observability` | traces | nothing |
+| `loki` | `observability` | logs | nothing |
+| `prometheus` | `observability` | metrics, scrapes `/metrics` of the app | `127.0.0.1:9090` |
+| `grafana` | `observability` | dashboard with log and trace correlation | `127.0.0.1:3000` |
 
-The observability services will run under a compose profile (`docker compose --profile observability up`), so the default `make up` stays light. Until then the app can export to any OTLP/HTTP receiver, see [Metrics and telemetry](#metrics-and-telemetry).
+Every published port is bound to `127.0.0.1`, and `tests/test_compose.py` fails when one is not. What each service does and how they are wired: [Observability](observability.md#the-local-stack).
 
-Locally, the app runs **outside compose** for hot reload: `make run`. Compose brings up only the dependencies.
+| Command | What it does |
+|---------|--------------|
+| `make up` | `docker compose up -d --wait`: PostgreSQL and Redis |
+| `make obs-up` | `docker compose --profile observability up -d --wait`: the stack, and PostgreSQL and Redis if they are not running; returns when Prometheus and Grafana are healthy |
+| `make obs-down` | `docker compose rm --stop --force --volumes` on the five stack services: removes them and their data, PostgreSQL and Redis keep running |
+| `make down` | `docker compose --profile "*" down`: removes every container of the project, profile services included; the PostgreSQL volume stays |
+
+A plain `docker compose down` does not do this: it ignores services of profiles that are not active, so with the stack up it removed PostgreSQL and Redis and left the five stack containers running (Compose 5.5.0). That is why `make down` names every profile. Only Prometheus and Grafana have healthchecks (the other images have no shell), so `make obs-up` cannot see a collector, Tempo or Loki that exits right after the start; `docker compose --profile observability ps` shows it.
+
+Locally, the app runs **outside compose** for hot reload: `make run`. To send telemetry to the stack, start it with `TELEMETRY__ENDPOINT=http://localhost:4318 make run` (or set the line in `.env`; it is commented in `.env.example`). Grafana is then at http://127.0.0.1:3000 and Prometheus at http://127.0.0.1:9090.
+
+Prometheus runs in a container and scrapes the app at `host.docker.internal:8000/metrics`; the service has `extra_hosts: host.docker.internal:host-gateway` so that the name resolves on Linux too.
+
+- **OrbStack** (where this was run): `host.docker.internal` is forwarded to the host loopback, so a dev server bound to `127.0.0.1` (the `make run` default) is reached and the target is `up`.
+- **Linux**: `host-gateway` is the address of the Docker bridge (for example `172.17.0.1`), not loopback. A dev server on `127.0.0.1` is not reachable from the container, and the target would be `down`; a host firewall can block it as well. Start it with `make run BIND_HOST=0.0.0.0` (the variable is `BIND_HOST`, the default is `127.0.0.1`). That listens on every interface, so it exposes the dev server and `/metrics` to the local network. This case is reasoned from how `host-gateway` works and was not run.
+
+The stack keeps no data across a removal: there are no named volumes, Prometheus data is on a 256 MiB tmpfs, and `make obs-down` drops the rest. The PostgreSQL volume is separate and untouched. The Grafana setup is local only (anonymous Admin), see [Security](security.md#local-observability-stack).
 
 ## Environments
 
@@ -78,7 +96,7 @@ This allows zero downtime even when the structure changes.
 
 ## CI: GitHub Actions
 
-See [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml): on every pull request and push to `main` it runs `uv sync --locked`, `make check` (ruff, mypy, lock check), `make test` (testcontainers PostgreSQL, 85% coverage gate) and `docker build`.
+See [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml): on every pull request and push to `main` it runs `uv sync --locked`, `make check` (ruff, mypy, lock check), `make test` (testcontainers PostgreSQL, 85% coverage gate), `docker compose --profile observability config --quiet` (checks that the compose file is valid with the profile switched on; no image is pulled and the stack is not started) and `docker build`.
 
 A separate job builds & pushes the Docker image on push to main / on a tag.
 
@@ -99,13 +117,13 @@ Locally, the same checks plus:
 
 See [Observability](observability.md). What the deployment has to do:
 
-- **Export:** set `TELEMETRY__ENDPOINT` (the OTLP/HTTP base URL, for example `http://otel-collector:4318`) on the API and on the worker; the app posts to `{endpoint}/v1/traces` and `{endpoint}/v1/logs`. Unset or empty means no export: no providers, no threads. The scheduler does not export. The settings have no OTLP headers, so the collector has to be reachable without credentials, for example inside the cluster network. Keep `LOGGER__DEBUG` off where the endpoint is set: it shows bound SQL parameters in error messages, and error text is exported as it is.
+- **Export:** set `TELEMETRY__ENDPOINT` (the OTLP/HTTP base URL, for example `http://otel-collector:4318`) on the API and on the worker; the app posts to `{endpoint}/v1/traces` and `{endpoint}/v1/logs`. Unset or empty means no export: no providers, no threads. The scheduler does not export. The app has no settings for credentials or TLS, but the exporters read the standard variables: put credentials in `OTEL_EXPORTER_OTLP_HEADERS` (for example `authorization=Bearer ...`) and a private CA in `OTEL_EXPORTER_OTLP_CERTIFICATE`; `TELEMETRY__ENDPOINT` accepts `https://`. `OTEL_EXPORTER_OTLP_ENDPOINT` and the timeout variables are ignored, see [Headers and TLS](observability.md#headers-and-tls). Keep `LOGGER__DEBUG` off where the endpoint is set: it shows bound SQL parameters in error messages, and error text is exported as it is.
 - **Block `/metrics` at the proxy.** The endpoint is unauthenticated and lives on the API port next to the public routes. The reverse proxy or ingress must not route `/metrics` from outside; the scraper reaches the pod directly or through an internal service.
 - **One uvicorn process per container.** Metrics are per process, so `uvicorn --workers N` would give every scrape a random worker's numbers. Scale with replicas (the image `CMD` starts one process). The worker has no `/metrics`.
-- **Stop grace of at least 5 s.** On shutdown the API and the worker flush pending telemetry. With a dead collector that takes up to about 4 s, so a shorter grace period cuts the last batch of logs and traces (the 10 s of `docker stop` is enough).
+- **Stop grace: keep the 10 s default of `docker stop`, not below 8 s.** On shutdown the API and the worker flush pending telemetry. With a dead collector a stopped API container under load took 5.29 to 5.78 s (6 runs), and a local process without load 4.2 to 4.3 s, so a grace period shorter than about 6 s can cut the last batch of logs and traces. The 8 s is margin over the measured worst case, not a tested limit; the numbers are in [Dead collector and shutdown](observability.md#dead-collector-and-shutdown).
 - **Logs on stdout:** structlog writes JSON to stdout for the cluster log aggregator, with or without the OTLP export.
 
-Planned for the next change: the collector, Tempo, Loki, Prometheus and Grafana that receive all of this, and a scrape config for Prometheus. None of them exists in this repository yet.
+The collector, Tempo, Loki, Prometheus and Grafana that receive all of this run locally under the compose profile `observability` (see [Docker Compose](#docker-compose)). This repository has no production manifest for them.
 
 ## Secrets
 

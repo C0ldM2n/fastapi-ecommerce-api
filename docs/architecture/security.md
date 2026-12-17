@@ -167,6 +167,14 @@ See [Rate Limiting](rate-limiting.md). A global limit per client IP on `/api/` (
 
 `/health/live`, `/health/ready` and `/metrics` are outside `/api/`: no authentication and no rate limit. `/metrics` shows route templates, request volume and order counts, so the reverse proxy or ingress must not route it from outside; the scraper reaches it inside the network. See [Deployment](deployment.md#metrics-and-telemetry).
 
+## Local Observability Stack
+
+> Status: implemented
+
+The compose profile `observability` (see [Observability](observability.md#the-local-stack)) is for local development only. Grafana runs with anonymous access and the Admin role, with the login form and sign-up off: anyone who can reach its port can read and change everything in it. That is acceptable because every published port of the stack (Grafana 3000, Prometheus 9090, the collector's OTLP port 4318) is bound to `127.0.0.1`, which `tests/test_compose.py` enforces. Tempo and Loki publish nothing and have no authentication, and the collector accepts any OTLP data. Do not publish these ports, and do not reuse this setup on a shared host or in a deployment.
+
+The one setting that widens the exposure is `make run BIND_HOST=0.0.0.0`, needed on Linux so that Prometheus in a container can reach the dev server: it makes the dev server and its unauthenticated `/metrics` reachable from the local network. The stack is pinned to the image versions in `compose.yaml` (Grafana 13.4 logs a deprecation warning for the anonymous Admin role, and a later version may restrict it).
+
 ## Input Validation
 
 - Pydantic schemas on input are mandatory

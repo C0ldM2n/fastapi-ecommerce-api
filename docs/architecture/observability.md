@@ -1,8 +1,8 @@
 # Observability
 
-> Status: partially implemented
+> Status: implemented
 >
-> Exists today: structured JSON logs with a request id and trace ids, masked secrets, Prometheus metrics at `/metrics`, OpenTelemetry traces and logs exported over OTLP/HTTP from the API and the Taskiq worker when `TELEMETRY__ENDPOINT` is set, and the health endpoints. Planned for the next change: the OpenTelemetry Collector, Tempo, Loki, Prometheus and Grafana in `compose.yaml`, and the dashboard. Nothing in this repository runs a collector or a backend yet: the app exports to any OTLP/HTTP receiver you point it at.
+> Exists: structured JSON logs with a request id and trace ids, masked secrets, Prometheus metrics at `/metrics`, OpenTelemetry traces and logs exported over OTLP/HTTP from the API and the Taskiq worker when `TELEMETRY__ENDPOINT` is set, the health endpoints, and a local stack under the compose profile `observability`: OpenTelemetry Collector, Tempo, Loki, Prometheus and Grafana, with provisioned datasources and one dashboard. Not covered: alert rules, span metrics, persistence and authentication of the stack, see [What the stack does not cover](#what-the-stack-does-not-cover).
 
 Three pillars: **logs**, **metrics**, **traces**. Plus health checks.
 
@@ -12,7 +12,7 @@ Three pillars: **logs**, **metrics**, **traces**. Plus health checks.
 | Traces | OTLP to `{endpoint}/v1/traces` | when the endpoint is set |
 | Metrics | Prometheus text at `GET /metrics`, pulled by a scraper | always |
 
-The planned stack: the application exports traces and logs over OTLP to an OpenTelemetry Collector, which routes them to Tempo (traces) and Loki (logs); Prometheus scrapes `/metrics` directly (metrics do not go through the collector, see [ADR-0010](../adr/0010-prometheus-metrics-endpoint.md)); Grafana sits on top.
+The stack ([ADR-0011](../adr/0011-observability-stack-under-a-compose-profile.md)): the application exports traces and logs over OTLP to an OpenTelemetry Collector, which routes them to Tempo (traces) and Loki (logs); Prometheus scrapes `/metrics` directly (metrics do not go through the collector, see [ADR-0010](../adr/0010-prometheus-metrics-endpoint.md)); Grafana sits on top. How to run it: [The local stack](#the-local-stack).
 
 ## Configuration
 
@@ -23,7 +23,7 @@ The planned stack: the application exports traces and logs over OTLP to an OpenT
 | `LOGGER__DEBUG` | `false` | Colored console output instead of JSON; also shows bound parameters in SQLAlchemy error messages (hidden otherwise) |
 | `APP__NAME` | `fastapi-ecommerce-api` | The `service.name` of the API; the worker is `{name}-worker` |
 
-With the endpoint unset nothing is installed: no providers, exporters, instrumentation or export threads, and the log chain has no export step. A value that is not a valid URL fails at startup with the other settings errors. There is no setting for OTLP headers or credentials. Metrics need no configuration.
+With the endpoint unset nothing is installed: no providers, exporters, instrumentation or export threads, and the log chain has no export step. This was checked at the network level: with a receiver listening on port 4318 and the endpoint unset, two rounds of 33 requests produced no OTLP request; thread names were not inspected. A value that is not a valid URL fails at startup with the other settings errors. The app has no setting of its own for OTLP headers or TLS: the exporters read the standard `OTEL_EXPORTER_OTLP_*` variables, see [Headers and TLS](#headers-and-tls). Metrics need no configuration.
 
 ## Logging: structlog
 
@@ -86,20 +86,54 @@ Instrumentation is suppressed for `/metrics` and `/health/*` (in `request_contex
 
 `setup_telemetry(service_name, span_processor, log_processor)` in `core/observability/telemetry.py` builds a tracer and a logger provider with a resource that holds only `service.name`, installs them as the global providers and instruments SQLAlchemy and Redis. `start_telemetry(service_name)` does the same with batch processors on OTLP/HTTP exporters and returns `None` when the endpoint is unset. The API calls it in the lifespan and shuts it down last, after the engine and Redis client are closed and even when that cleanup fails.
 
+The `fastapi dev` reload of `make run` starts a fresh process each time. Two reloads were checked (7 requests before the first, 5 after the second): every request had its full trace in Tempo and its `request.completed` record in Loki, the log had no "already instrumented" or provider warning, and the metrics counters restarted at 0 with the new process.
+
 ### The worker
 
 The Taskiq worker (`core/tasks.py`) starts telemetry in `WORKER_STARTUP` with the service name `{app name}-worker` and stops it in `WORKER_SHUTDOWN`. It instruments SQLAlchemy but not Redis: the broker polls Redis every 2 seconds, so an idle worker would emit a root span for each poll. The sweep body runs in a span named `orders.expire_sweep` (`modules/orders/tasks.py`), so its queries hang under one parent; a worker has no request span otherwise.
 
+Checked with a real `make worker` and `make scheduler` against the stack:
+
+- The sweep trace is in Tempo under the service `fastapi-ecommerce-api-worker`, its children are only SQL spans, and the `orders.expired` log records carry the trace id of the sweep (2 of 2 sweeps).
+- No Redis span appeared in 30 minutes of polling.
+- The scheduler exports nothing: Tempo knows only the API and the worker service.
+- A SIGTERM 0.05 s after a sweep span ended, well inside the 5 s batch delay, stopped the process 0.8 s later, and the trace and the log record of that sweep were in Tempo and Loki: the shutdown flush works in a real worker.
+
 ### Dead collector and shutdown
 
-Both exporters use a 2 second timeout (the SDK default is 10 s) and both batch queues hold 512 items. A dead collector does not fail requests or startup: export runs on the batch threads, and what does not fit in a queue is dropped. On shutdown each provider flushes its queue, traces first and then logs, and the exporter timeout caps each signal at 2 s. Measured with 3000 spans and 3000 log records queued, whole process, real exporters:
+Both exporters use a 2 second timeout (the SDK default is 10 s, and no `OTEL_EXPORTER_OTLP_*TIMEOUT` variable changes it: the explicit value wins) and both batch queues hold 512 items. A dead collector does not fail requests or startup: export runs on the batch threads, and what does not fit in a queue is dropped. On shutdown each provider flushes its queue, traces first and then logs, and one export attempt is capped at 2 s. Measured with 3000 spans and 3000 log records queued, whole process, real exporters, no traffic:
 
 | Collector | Shutdown |
 |-----------|----------|
 | closed port (connection refused) | 1.1 s and 2.3 s in two runs |
-| blackhole (accepts, never answers) | about 4 s, the worst case: 2 s per signal |
+| blackhole (accepts, never answers) | about 4 s (4.18 to 4.28 s in 7 runs of a local uvicorn stopped 1 s after 3 requests) |
 
-An orchestrator stop grace shorter than about 4 s can cut the final flush; the 10 s default of `docker stop` covers it. The SDK logs failed exports on stdout; those lines are not exported again.
+Under traffic it takes longer: an export is usually in flight when shutdown begins, the span provider waits for it (up to 2 s) and only then flushes its queue (up to 2 s more), and the log provider follows. `docker stop` of the API image under load (20 connections, `docker stop` at second 5 of 8, Docker 29.8.2 on OrbStack):
+
+| Collector | `docker stop` wall time | Runs | Exit code |
+|-----------|-------------------------|------|-----------|
+| telemetry off | 0.59 to 0.68 s | 4 | 0 |
+| closed port | 2.36 to 3.34 s | 6 | 0 |
+| blackhole | 5.29 to 5.78 s | 6 | 0 |
+
+In the blackhole run whose log was kept, traces took about 3.4 s and the process about 4.9 s, and `docker stop` returned 0.4 s later. An orchestrator stop grace shorter than about 6 s (the longest stop measured was 5.78 s) can cut the final flush of a loaded API with a dead collector; the 10 s default of `docker stop` covers it. Local uvicorn exits with code 143 after a SIGTERM (the graceful shutdown completes, then uvicorn re-raises the signal); in the container, where uvicorn is PID 1, the exit code is 0. The SDK logs failed exports on stdout; those lines are not exported again.
+
+A stopped Tempo is a different case: the collector sits in between and retries. With Tempo stopped for 31 s while the API served requests, all 80 requests sent during the outage and shortly after it had their trace in Tempo afterwards, the collector logged `Exporting failed. Will retry the request after interval.` for traces only, and the API did not notice. How long the retries last and how many batches the queue holds was not tested. A collector that is stopped (not Tempo) loses what the app sends meanwhile: spans sent while it was down never arrived, spans after its restart did.
+
+### Headers and TLS
+
+The app passes only the endpoint and the 2 second timeout to the exporters, so everything else comes from the standard OpenTelemetry environment variables. Tested against a local receiver, one self-signed certificate, the API started with each variable:
+
+| Variable | Effect |
+|----------|--------|
+| `OTEL_EXPORTER_OTLP_HEADERS` | works for traces and logs (`authorization=Bearer ...` arrived on both) |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` (and the `LOGS` form) | works for that signal and replaces the generic headers there instead of merging with them; only the traces form was run |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | works for both signals: with `TELEMETRY__ENDPOINT=https://...` and a self-signed certificate, export fails with `SSLCertVerificationError` until this points at the certificate |
+| `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` (and the `LOGS` form) | works for that signal only: with only the traces one set, traces arrived and logs failed; only the traces form was run |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | ignored: `TELEMETRY__ENDPOINT` wins, and without it nothing is installed |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal forms | ignored: the explicit 2 s wins |
+
+The client certificate and key variables (mTLS) and `OTEL_EXPORTER_OTLP_COMPRESSION` were not tested. The stack in this repository speaks plain HTTP on loopback and needs none of this.
 
 ## Metrics: Prometheus
 
@@ -136,7 +170,7 @@ The template is resolved after the response, because a request answered before r
 
 ### One process per container
 
-The registry is per process. With `uvicorn --workers N` each scrape would hit a random worker and counters would jump between scrapes, so run one process per container and scale with containers (the image `CMD` does). The Taskiq worker has no metrics endpoint: an idle worker and a dead one look the same from metrics.
+The registry is per process. With `uvicorn --workers N` each scrape would hit a random worker and counters would jump between scrapes, so run one process per container and scale with containers (the image `CMD` does). Measured with `uvicorn --workers 2`: after 200 requests on fresh connections, ten scrapes of the same counter read 194, 194, 194, 6, 6, 6, 194, 194, 6, 194. Both processes still export traces and logs (each holds its own connection to the collector, and Tempo and Loki had 200 of 200 traces and records). The Taskiq worker has no metrics endpoint: an idle worker and a dead one look the same from metrics.
 
 ## Health Checks
 
@@ -153,19 +187,90 @@ Readiness checks the database only, on purpose. A Redis outage fails open: catal
 ## Limits and known gaps
 
 - **Exceptions are exported as they are.** `mask_secrets` only masks event fields. Exception messages and stack traces reach OTLP unmasked in log records (`exc_info`) and as `exception` events on spans that SQLAlchemy, Redis and the sweep mark as failed. FastAPI's own server span does not record exceptions. SQLAlchemy hides bound parameters in error messages unless `LOGGER__DEBUG` is true, so keep debug off wherever the endpoint is set.
-- **Probe logs are still exported.** `request.completed` for `/health/*` is logged and exported; only the span and the metrics skip probes.
-- **Queues drop under pressure.** A slow or dead collector fills the 512-item queues and the rest is dropped.
+- **Probe and scrape logs are still exported.** `request.completed` for `/health/*` and `/metrics` is logged and exported; only the span and the metrics skip them. With Prometheus scraping every 15 s, an idle API shows one log line per scrape in the dashboard's Logs panel.
+- **Queues drop under pressure.** A slow or dead collector fills the 512-item queues and the rest is dropped. Load alone can do it too, with a live collector on the same machine: at 265 to 313 requests/s of `GET /api/v1/products?limit=20` (three 30 s runs), 0.94 to 1.22% of the request traces were missing in Tempo while Loki had 100% of the `request.completed` records. The SDK logged `Queue full, dropping Span.` only 2 to 3 times per run, so that line is not a count of what was lost. Queue sizes and batch settings were not tuned.
+- **The cost of telemetry under load is not established.** Interleaved runs of the same request with telemetry off, with the collector up and with a dead collector (3 runs of 30 s each, 50 keep-alive connections, one uvicorn process, rate limit off, client on the same machine, Apple M1 Pro with 10 cores) gave 212.6 to 264.4, 265.4 to 313.2 and 215.0 to 342.5 requests/s. The spread inside one configuration is as large as the difference between configurations, so no cost is claimed, and the metrics middleware, which has no switch, is in all three. `ab` was tried first and its numbers were discarded: uvicorn closed every connection it opened with keep-alive, and 3 of 12 runs aborted with timeouts that came from the client setup.
 - **`DeprecationWarning` from FastAPI.** FastAPI 0.159.1 imports `opentelemetry._logs`, which OTel 1.46 deprecates. It shows as one warning in the pytest run, is hidden by Python's default filters elsewhere, and becomes an import error only if OTel removes the module before FastAPI moves. The app's own code uses `opentelemetry.logs`.
 - **Metrics:** per process, and `/metrics` is unauthenticated, see [Metrics](#metrics-prometheus).
 
-## Planned: collector stack and dashboards
+## The local stack
 
-Not built yet, planned for the next change:
+The stack lives in [`compose.yaml`](../../compose.yaml) under the profile `observability`, with its configs in `observability/`. A plain `make up` or `docker compose up` still starts only PostgreSQL and Redis, see [Deployment](deployment.md#docker-compose). The reasons for the layout are in [ADR-0011](../adr/0011-observability-stack-under-a-compose-profile.md).
 
-- `otel-collector`, `tempo`, `loki`, `prometheus` and `grafana` in `compose.yaml` under a compose profile, see [Deployment](deployment.md#docker-compose)
-- Grafana data sources for Tempo, Loki and Prometheus, with the log to trace link on `trace_id`
-- a dashboard for the metrics above, Loki query examples and alert rules, kept in `docs/observability/`
+```bash
+make up                                                 # PostgreSQL and Redis
+make migrate
+make obs-up                                             # the stack; returns when Prometheus and Grafana are healthy
+TELEMETRY__ENDPOINT=http://localhost:4318 make run     # the API, on the host
+TELEMETRY__ENDPOINT=http://localhost:4318 make worker  # optional: worker traces and logs
+```
+
+Instead of the variable, uncomment the `TELEMETRY__ENDPOINT` line in `.env` (it is in `.env.example`). The first `make obs-up` pulls the five images. Then open Grafana at http://127.0.0.1:3000 (the dashboard "E-commerce API" in the folder "E-commerce") and Prometheus at http://127.0.0.1:9090. `make obs-down` removes the five stack containers and keeps PostgreSQL and Redis; `make down` removes everything.
+
+The API runs on the host, so Prometheus (in a container) scrapes it at `host.docker.internal:8000/metrics`. That works with the default dev server on `127.0.0.1` on OrbStack, where this was run. On Linux the dev server has to listen on the Docker bridge address: `make run BIND_HOST=0.0.0.0`, which also exposes the dev server and `/metrics` to the local network. The Linux case is reasoned from how `host-gateway` works, it was not run. Details: [Deployment](deployment.md#docker-compose).
+
+### Services
+
+| Service | Image | Role | Published |
+|---------|-------|------|-----------|
+| `otel-collector` | `otel/opentelemetry-collector:0.167.0` | receives OTLP/HTTP from the app and forwards traces to Tempo and logs to Loki | `127.0.0.1:4318` |
+| `tempo` | `grafana/tempo:3.1.2` | trace storage, monolithic mode (`-target=all`, no Kafka), local disk | nothing |
+| `loki` | `grafana/loki:3.7.11` | log storage, single binary, local disk, TSDB schema v13, no authentication | nothing |
+| `prometheus` | `prom/prometheus:v3.17.0` | scrapes `/metrics` every 15 s (job `ecommerce-api`) | `127.0.0.1:9090` |
+| `grafana` | `grafana/grafana:13.4.0` | datasources and the dashboard, provisioned from files | `127.0.0.1:3000` |
+
+Every published port is bound to `127.0.0.1`. The images are pinned: Grafana 13.4 logs a deprecation warning for the anonymous Admin role (`auth.anonymous.org_role`), it still works in this version, and a later version may limit anonymous users to Viewer, so the stack stays on the pinned version.
+
+```
+app, worker --OTLP/HTTP :4318--> otel-collector --OTLP gRPC--------------------> tempo
+                                       |
+                                       +------OTLP/HTTP, Loki's native /otlp--> loki
+prometheus --scrape host.docker.internal:8000/metrics--> app
+grafana --queries--> prometheus, tempo, loki
+```
+
+- **Collector** (`observability/otel-collector.yaml`): receiver `otlp` (HTTP only, port 4318), processors `memory_limiter` (256 MiB) and `queue_batch`, exporters `otlp_grpc` to `tempo:4317` and `otlp_http` to `http://loki:3100/otlp`. It has no metrics pipeline. The app sees one endpoint, so a backend can be swapped in the collector without an app change.
+- **Loki** keeps `service_name` as the only index label. `trace_id`, `span_id`, `severity_text` and the event attributes (`request_id`, `path`, `status`, ...) are structured metadata, the log body is the event text (`request.completed`). Nothing else is indexed.
+- **Tempo** publishes nothing, so only the collector and Grafana reach it. It runs without Kafka and without the metrics generator.
+- **Prometheus** keeps its data on a 256 MiB tmpfs and has one scrape job. The container has `extra_hosts: host.docker.internal:host-gateway`, so the name also resolves on Linux.
+- **Grafana** gets anonymous access with the Admin role, the login form off and sign-up off, on a port that is bound to loopback only. It is for local use, see [Security](security.md#local-observability-stack).
+- Healthchecks exist for Prometheus and Grafana only: the other images have no shell. `make obs-up` therefore waits for those two, but it cannot see a collector, Tempo or Loki that exits right after the start; `docker compose --profile observability ps` shows it.
+
+### Dashboard
+
+`observability/grafana/dashboards/ecommerce-api.json`: uid `ecommerce-api`, title "E-commerce API", last 15 minutes, refresh 10 s. The `service` variable (multi-select, default All) lists the `service_name` values from Loki, which are the API and the worker; it filters the Logs and traces rows only, because the worker has no `/metrics`.
+
+| Row | Panels |
+|-----|--------|
+| Traffic | requests per second by route, responses per second by status |
+| Latency | p50, p95 and p99 of all requests, p95 by route |
+| Errors | 5xx ratio over the selected range, rate limiter hits (429 per second) |
+| Business | orders created per minute and in the range, stock reservation failures per minute |
+| Resources | database connections checked out (sampled at scrape time, so usually 0 under light traffic) |
+| Logs and traces | Loki logs of the selected services, a TraceQL table of traces slower than 200 ms (root span's service, at most 20 rows) |
+
+Things to know when reading it:
+
+- Prometheus never counts the first increment of a new label set (`rate` and `increase` need two samples), so the first 5xx or 429 of a route does not show in the 5xx ratio and 429 panels.
+- Tempo search lags 20 to 30 s behind a trace that was just sent, so the slow traces table does too.
+- With no traffic in the range the 5xx ratio shows "no traffic" and the quantile panels show gaps.
+- The traces table holds at most 20 traces: with All selected and many slow API traces (a load test filled it), the worker's traces can be pushed out; select the worker to see them.
+- `tests/test_dashboard.py` checks the metric names, label names and datasource uids of the dashboard; what the panels show was checked live against the running stack, with and without traffic.
+- The dashboard is provisioned from the JSON file and cannot be saved from the UI. A running Grafana picks up an edited JSON in about 10 s, but the dashboard provider file is read only when Grafana starts: after it changes, run `make obs-down && make obs-up`.
+
+### What the stack does not cover
+
+- **No persistence.** There are no named volumes: Prometheus data is on a 256 MiB tmpfs, Tempo, Loki and Grafana keep theirs in the container's own filesystem. `make obs-down` drops all of it (the PostgreSQL volume is separate and untouched), and a restart of the Prometheus container empties its data. There are no retention settings.
+- **No alert rules, no span metrics** (the Tempo metrics generator is off), no exemplars: metrics are not linked to traces.
+- **No authentication:** Grafana is anonymous Admin, Loki and Tempo have no authentication, and the collector's OTLP port accepts anything. All of it is reachable from the local machine only.
+- **Outages longer than 31 s were not tried.** The collector holds queued data in memory under its `memory_limiter`, so a long outage of Tempo or Loki can drop data. A Tempo that was stopped for 31 s lost nothing, see [Dead collector and shutdown](#dead-collector-and-shutdown).
 
 ## Correlation
 
-Works today with any OTLP receiver: an error response carries `request_id` in its body and the `X-Request-ID` header, the same id is on every log line of the request and on its request span as the `request_id` attribute, and the log lines carry the span's `trace_id`, so a log line leads to its trace and back. Metrics are not linked to traces (no exemplars). In Grafana, with Tempo, Loki and Prometheus behind it, this becomes one click from an error to its logs and trace; that part is planned.
+An error response carries `request_id` in its body and the `X-Request-ID` header, the same id is on every log line of the request and on its request span as the `request_id` attribute, and the log lines carry the span's `trace_id`, so a log line leads to its trace and back. This works with any OTLP receiver. Metrics are not linked to traces (no exemplars).
+
+In Grafana, with the stack above, it is one click each way, checked in the browser:
+
+- **Log to trace:** the Loki datasource has a derived field on `trace_id`. `trace_id` is structured metadata and not part of the line, so the field matches the label by name. Expand a line in the Logs panel (or in Explore) and press "View trace" to open the trace in Tempo.
+- **Trace to logs:** the Tempo datasource has trace-to-logs to Loki, with `service.name` mapped to the label `service_name` and a time range from one minute before the span starts to one minute after it ends. "Logs for this trace" opens the log lines of that trace (for a request answered by the rate limiter: its `request.completed` and `rate_limit.exceeded` lines).
+- **From a request id to a trace:** the TraceQL query `{ span.request_id = "<X-Request-ID value>" }` on the Tempo datasource finds the request, and the same id is structured metadata on its log lines in Loki.

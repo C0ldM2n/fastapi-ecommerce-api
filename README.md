@@ -16,7 +16,7 @@ Work in progress. The v1 scope:
 - Order status changes (done): a state machine (pending, paid, shipped, delivered, cancelled) where each change is one compare-and-set `UPDATE`, so racing changes have exactly one winner; a customer cancels their own pending order and the stock returns in the same transaction; admins list all orders and move them along the graph with `PATCH /api/v1/admin/orders/{id}`
 - Reservation expiry (done): a Taskiq scheduler fires a sweep every minute that cancels pending orders past their `expires_at` and returns the stock, one transaction per order, safe against racing payments and cancels; run it with `make worker` and `make scheduler`
 - Rate limiting (done): a sliding window counter in Redis, a global per-IP limit on `/api/` and stricter limits on login and registration; the global limit fails open and the auth limits fail closed when Redis is down
-- Observability (partly done): JSON logs with a request id and trace ids and masked secrets, Prometheus metrics at `/metrics` (requests by route template, database pool, orders, stock reservation failures), and OpenTelemetry traces and logs over OTLP from the API and the worker when `TELEMETRY__ENDPOINT` is set; the collector, Tempo, Loki, Prometheus and Grafana stack and the dashboard are planned
+- Observability (done): JSON logs with a request id and trace ids and masked secrets, Prometheus metrics at `/metrics` (requests by route template, database pool, orders, stock reservation failures), and OpenTelemetry traces and logs over OTLP from the API and the worker when `TELEMETRY__ENDPOINT` is set; a local stack (collector, Tempo, Loki, Prometheus, Grafana) with one dashboard runs under the compose profile `observability`
 
 ## Stack
 
@@ -25,7 +25,7 @@ Work in progress. The v1 scope:
 | API | FastAPI, Pydantic v2; Typer (management CLI) |
 | Database | PostgreSQL, SQLAlchemy 2 (async, asyncpg), Alembic |
 | Background jobs and cache | Redis (count cache, refresh tokens, Taskiq broker); Taskiq (worker and scheduler) |
-| Observability | structlog, prometheus-client, OpenTelemetry (OTLP/HTTP); collector, Tempo, Loki, Prometheus, Grafana (planned) |
+| Observability | structlog, prometheus-client, OpenTelemetry (OTLP/HTTP); collector, Tempo, Loki, Prometheus, Grafana (compose profile) |
 | Tooling | uv, ruff, mypy (strict), pytest, testcontainers, Docker |
 
 ## Architecture
@@ -57,7 +57,9 @@ make admin email=admin@example.com
 | --- | --- |
 | `make install` | `uv sync` and `pre-commit install`: dependencies and git hooks |
 | `make up` | `docker compose up -d --wait`: starts PostgreSQL and Redis and waits until they are healthy |
-| `make down` | `docker compose down`: stops them, the PostgreSQL data volume stays |
+| `make obs-up` | `docker compose --profile observability up -d --wait`: starts the observability stack and waits until Prometheus and Grafana are healthy |
+| `make obs-down` | removes the five stack containers and their data; PostgreSQL and Redis keep running |
+| `make down` | `docker compose --profile "*" down`: removes every container, the stack included; the PostgreSQL data volume stays |
 | `make migrate` | `alembic upgrade head`: applies all migrations |
 | `make revision m="..."` | `alembic revision --autogenerate`: new migration from model changes |
 | `make admin email=...` | `python -m ecommerce.cli create-admin`: creates a user with the admin role |
@@ -74,6 +76,18 @@ make run
 ```
 
 Health checks are served at http://127.0.0.1:8000/health/live and http://127.0.0.1:8000/health/ready (pings the database). Prometheus metrics are at http://127.0.0.1:8000/metrics; it is unauthenticated, so block it at the proxy in a deployment. Set `TELEMETRY__ENDPOINT` (an OTLP/HTTP base URL such as `http://localhost:4318`) to export traces and logs, see [Observability](docs/architecture/observability.md).
+
+## Observability
+
+```bash
+make up && make migrate
+make obs-up                                         # collector, Tempo, Loki, Prometheus, Grafana
+TELEMETRY__ENDPOINT=http://localhost:4318 make run
+```
+
+Grafana at http://127.0.0.1:3000 (no login) has the dashboard "E-commerce API": traffic, latency, errors, orders, resources, logs and slow traces. From a log line you open its trace, and from a trace its log lines. Prometheus is at http://127.0.0.1:9090. `make up` alone still starts only PostgreSQL and Redis, and `make obs-down` removes only the stack.
+
+The stack is for local development: all ports are bound to `127.0.0.1`, nothing is persisted, and Grafana is anonymous Admin. On Linux, Prometheus can reach the dev server only with `make run BIND_HOST=0.0.0.0`, which exposes the dev server and `/metrics` to the local network; see [Deployment](docs/architecture/deployment.md#docker-compose).
 
 ## Checks
 

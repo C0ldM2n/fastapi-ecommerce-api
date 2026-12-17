@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented today: nested settings (`config/settings.py`), the DB base (`core/db`), base exceptions with RFC 7807 handlers (`core/exceptions`), structlog logging and request id middleware, Prometheus metrics at `/metrics`, and OpenTelemetry traces and logs exported over OTLP (`core/observability`), the health endpoints (`api/health.py`), the app factory (`main.py`), Alembic in `migrations/`, and tests with testcontainers. The rest of this document describes the target architecture.
+Implemented today: nested settings (`config/settings.py`), the DB base (`core/db`), base exceptions with RFC 7807 handlers (`core/exceptions`), structlog logging and request id middleware, Prometheus metrics at `/metrics`, OpenTelemetry traces and logs exported over OTLP (`core/observability`), a local observability stack under a compose profile (`observability/`), the health endpoints (`api/health.py`), the app factory (`main.py`), Alembic in `migrations/`, and tests with testcontainers. The rest of this document describes the target architecture.
 
 This document is the entry point to the project's architecture documentation.
 
@@ -26,7 +26,7 @@ This document is the entry point to the project's architecture documentation.
 
 - [Error Handling](architecture/error-handling.md) - exception hierarchy, RFC 7807
 - [Security](architecture/security.md) - auth, authz, password, headers, secrets
-- [Observability](architecture/observability.md) - logs, metrics, tracing, health
+- [Observability](architecture/observability.md) - logs, metrics, tracing, health, the local stack
 - [Domain Events](architecture/domain-events.md) - in-process event bus
 
 ### Infrastructure
@@ -56,7 +56,7 @@ This document is the entry point to the project's architecture documentation.
 | Logging | structlog |
 | Background tasks | Taskiq |
 | Cache | Redis |
-| Observability | prometheus-client (metrics at `/metrics`), OpenTelemetry SDK (traces and logs over OTLP/HTTP); planned: OpenTelemetry Collector -> Tempo (traces), Loki (logs), Prometheus (scraper), Grafana |
+| Observability | prometheus-client (metrics at `/metrics`), OpenTelemetry SDK (traces and logs over OTLP/HTTP); local stack under a compose profile: OpenTelemetry Collector -> Tempo (traces), Loki (logs), Prometheus (scraper), Grafana |
 | Auth | PyJWT + argon2-cffi |
 | Package manager | uv |
 | Linter/Formatter | ruff |
