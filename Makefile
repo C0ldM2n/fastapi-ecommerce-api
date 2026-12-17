@@ -27,11 +27,11 @@ revision:
 admin:
 	uv run python -m ecommerce.cli create-admin "$(email)"
 
-# Linux needs `make run HOST=0.0.0.0` for the Prometheus scrape; that exposes the dev server and /metrics to the LAN.
-HOST ?= 127.0.0.1
+# Linux needs `make run BIND_HOST=0.0.0.0` for the Prometheus scrape; that exposes the dev server and /metrics to the LAN.
+BIND_HOST ?= 127.0.0.1
 
 run:
-	uv run fastapi dev src/ecommerce/main.py --host $(HOST)
+	uv run fastapi dev src/ecommerce/main.py --host $(BIND_HOST)
 
 worker:
 	uv run taskiq worker ecommerce.core.tasks:broker ecommerce.modules.orders.tasks
