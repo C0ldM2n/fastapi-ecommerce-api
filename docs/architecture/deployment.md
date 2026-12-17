@@ -61,8 +61,18 @@ Locally, the app runs **outside compose** for hot reload: `make run`. To send te
 Prometheus runs in a container and scrapes the app at `host.docker.internal:8000/metrics` (the port is `APP_PORT`); the service has `extra_hosts: host.docker.internal:host-gateway` so that the name resolves on Linux too.
 
 - **OrbStack** (where this was run): `host.docker.internal` is forwarded to the host loopback, so a dev server bound to `127.0.0.1` (the `make run` default) is reached and the target is `up`.
-- **Linux**: `host-gateway` is the address of the Docker bridge (for example `172.17.0.1`), not loopback. A dev server on `127.0.0.1` is not reachable from the container, and the target would be `down`; a host firewall can block it as well. The dev server has to listen beyond loopback, for example `make run BIND_HOST=0.0.0.0` (the variable is `BIND_HOST`, the default is `127.0.0.1`). That listens on every interface, so it exposes the dev server and `/metrics` to the local network. This case is reasoned from how `host-gateway` works and was not run, and binding to the bridge address alone was not tried.
-- **Docker Desktop for Mac** was not tried.
+- **Linux**, run on Docker Engine 29.1.3 (Compose 2.40.3, iptables firewall backend) in an Ubuntu 26.04 arm64 VM under OrbStack, with the real dev server from `make run`: `host-gateway` resolves `host.docker.internal` to the address of the default bridge `docker0` (`172.17.0.1` there), not to loopback and not to the gateway of the compose network (`172.18.0.1` there). Prometheus therefore reaches the host at the `docker0` address, and `BIND_HOST` (default `127.0.0.1`) decides whether the dev server listens there:
+  - `127.0.0.1`, the default: target `down`, `dial tcp 172.17.0.1:<port>: connect: connection refused`.
+  - `make run BIND_HOST=172.17.0.1`: target `up`. A request from another host on the network to this address was refused, so `/metrics` stays off the network. On the machine itself `curl 127.0.0.1:<port>` no longer works: use `172.17.0.1`. `docker0` had no containers and showed `DOWN`, and the bind worked anyway. **This is the option to use on Linux.**
+  - `make run BIND_HOST=0.0.0.0`: target `up`, but the dev server and `/metrics` also answered a request from another host on the network, so this exposes them.
+  - `make run BIND_HOST=172.18.0.1`, the gateway of the compose network: target stays `down` (connection refused), because `host-gateway` points at `docker0`.
+
+  Read the `docker0` address from `docker network inspect bridge` (the `Gateway` of the default bridge) or from `ip -4 -br addr` (the `docker0` line) instead of assuming `172.17.0.1`: another daemon configuration can change it.
+
+  A host firewall can block the scrape. With ufw enabled and its default of denying incoming traffic, the target went `down` with `context deadline exceeded` (a timeout, not a refusal) even with `0.0.0.0`. `sudo ufw allow from 172.18.0.0/16 to any port 8000 proto tcp` brought it back: the source is the compose network's subnet (`172.18.0.0/16` in this run; `docker network inspect fastapi-ecommerce-api_default` shows yours) and the port is `APP_PORT`. With that rule and `0.0.0.0`, a request from another host on the network still failed.
+
+  Not checked: firewalld (the Fedora and RHEL default), Docker's nftables firewall backend, whether a host with a static route to `172.17.0.0/16` through the dev machine could reach a `172.17.0.1` bind, and a kernel or distribution other than the VM's (its kernel is OrbStack's).
+- **Docker Desktop for Mac**: not run. It is not installed on the test machine.
 
 The stack keeps no data across a removal: there are no named volumes, Prometheus data is on a 256 MiB tmpfs, and `make obs-down` drops the rest. The PostgreSQL volume is separate and untouched. The Grafana setup is local only (anonymous Admin), see [Security](security.md#local-observability-stack).
 

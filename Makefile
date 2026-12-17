@@ -27,7 +27,8 @@ revision:
 admin:
 	uv run python -m ecommerce.cli create-admin "$(email)"
 
-# Linux needs `make run BIND_HOST=0.0.0.0` for the Prometheus scrape; that exposes the dev server and /metrics to the LAN.
+# Linux: Prometheus reaches the host at the docker0 address (`docker network inspect bridge`), so use
+# `make run BIND_HOST=172.17.0.1`; 0.0.0.0 also works but exposes the dev server and /metrics to the LAN.
 BIND_HOST ?= 127.0.0.1
 # Must match the APP_PORT compose got: make does not read .env, so pass it here too.
 APP_PORT ?= 8000
