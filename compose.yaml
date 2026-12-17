@@ -1,3 +1,5 @@
+# The observability stack sits behind the "observability" profile so that a plain
+# `docker compose up` still starts only postgres and redis. `make obs-up` adds the rest.
 services:
   postgres:
     image: postgres:18-alpine
@@ -23,6 +25,58 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.167.0
+    profiles: [observability]
+    ports:
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+
+  tempo:
+    image: grafana/tempo:3.1.2
+    profiles: [observability]
+    command: ["-target=all", "-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo/tempo.yaml:ro
+
+  loki:
+    image: grafana/loki:3.7.11
+    profiles: [observability]
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./observability/loki.yaml:/etc/loki/loki.yaml:ro
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: [observability]
+    ports:
+      - "127.0.0.1:9090:9090"
+    # The API runs on the host; host-gateway makes this name resolve on Linux too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # The image declares /prometheus as a volume; without this mount every `make down`
+    # leaves an anonymous volume behind. Metrics also reset when the container restarts.
+    tmpfs:
+      - /prometheus:mode=1777
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    profiles: [observability]
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      # Local demo: no login, everyone is an admin. The port is bound to loopback.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
 
 volumes:
   postgres-data:
