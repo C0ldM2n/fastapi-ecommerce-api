@@ -86,7 +86,7 @@ observability/
 ├── otel-collector.yaml       # OTLP/HTTP in; traces to Tempo, logs to Loki
 ├── tempo.yaml                # monolithic mode, local storage
 ├── loki.yaml                 # single binary, local storage, structured metadata allowed
-├── prometheus.yml            # scrape job for host.docker.internal:8000/metrics
+├── prometheus.yml            # scrape job; its target is in compose.yaml (APP_PORT)
 └── grafana/
     ├── provisioning/
     │   ├── datasources/datasources.yaml   # prometheus, tempo, loki and the log/trace links

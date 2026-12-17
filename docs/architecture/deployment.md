@@ -35,17 +35,17 @@ The [rate limiter](rate-limiting.md) keys on the client address that uvicorn put
 
 [`compose.yaml`](../../compose.yaml) runs the dependencies for local development, and, under the profile `observability`, a local observability stack. The default start is unchanged: `make up` and `docker compose up` start PostgreSQL and Redis and nothing else.
 
-| Service | Profile | Purpose | Published on the host |
-|---------|---------|---------|-----------------------|
-| `postgres` | default | database | `127.0.0.1:5432` |
-| `redis` | default | cache, broker, rate limiter | `127.0.0.1:6379` |
-| `otel-collector` | `observability` | receives OTLP/HTTP traces and logs from the app, forwards them to Tempo and Loki | `127.0.0.1:4318` |
-| `tempo` | `observability` | traces | nothing |
-| `loki` | `observability` | logs | nothing |
-| `prometheus` | `observability` | metrics, scrapes `/metrics` of the app | `127.0.0.1:9090` |
-| `grafana` | `observability` | dashboard with log and trace correlation | `127.0.0.1:3000` |
+| Service | Profile | Purpose | Published on the host (default) | Variable |
+|---------|---------|---------|---------------------------------|----------|
+| `postgres` | default | database | `127.0.0.1:5432` | `POSTGRES_PORT` |
+| `redis` | default | cache, broker, rate limiter | `127.0.0.1:6379` | `REDIS_PORT` |
+| `otel-collector` | `observability` | receives OTLP/HTTP traces and logs from the app, forwards them to Tempo and Loki | `127.0.0.1:4318` | `OTLP_PORT` |
+| `tempo` | `observability` | traces | nothing | none |
+| `loki` | `observability` | logs | nothing | none |
+| `prometheus` | `observability` | metrics, scrapes `/metrics` of the app | `127.0.0.1:9090` | `PROMETHEUS_PORT` |
+| `grafana` | `observability` | dashboard with log and trace correlation | `127.0.0.1:3000` | `GRAFANA_PORT` |
 
-Every published port is bound to `127.0.0.1`, and `tests/test_compose.py` fails when one is not. What each service does and how they are wired: [Observability](observability.md#the-local-stack).
+Every published port is bound to `127.0.0.1`, and `tests/test_compose.py` fails when one is not or when it has no variable. What each service does and how they are wired: [Observability](observability.md#the-local-stack).
 
 | Command | What it does |
 |---------|--------------|
@@ -56,15 +56,28 @@ Every published port is bound to `127.0.0.1`, and `tests/test_compose.py` fails 
 
 A plain `docker compose down` does not do this: it ignores services of profiles that are not active, so with the stack up it removed PostgreSQL and Redis and left the five stack containers running (Compose 5.5.0). That is why `make down` names every profile. Only Prometheus and Grafana have healthchecks (the other images have no shell), so `make obs-up` cannot see a collector, Tempo or Loki that exits right after the start; `docker compose --profile observability ps` shows it.
 
-Locally, the app runs **outside compose** for hot reload: `make run`. To send telemetry to the stack, start it with `TELEMETRY__ENDPOINT=http://localhost:4318 make run` (or set the line in `.env`; it is commented in `.env.example`). Grafana is then at http://127.0.0.1:3000 (`http://localhost:3000` redirects there) and Prometheus at http://127.0.0.1:9090.
+Locally, the app runs **outside compose** for hot reload: `make run`. To send telemetry to the stack, start it with `TELEMETRY__ENDPOINT=http://localhost:4318 make run` (or set the line in `.env`; it is commented in `.env.example`). Grafana is then at http://127.0.0.1:3000 (`http://localhost:3000` redirects there) and Prometheus at http://127.0.0.1:9090; these are the default ports, see [Ports](#ports).
 
-Prometheus runs in a container and scrapes the app at `host.docker.internal:8000/metrics`; the service has `extra_hosts: host.docker.internal:host-gateway` so that the name resolves on Linux too.
+Prometheus runs in a container and scrapes the app at `host.docker.internal:8000/metrics` (the port is `APP_PORT`); the service has `extra_hosts: host.docker.internal:host-gateway` so that the name resolves on Linux too.
 
 - **OrbStack** (where this was run): `host.docker.internal` is forwarded to the host loopback, so a dev server bound to `127.0.0.1` (the `make run` default) is reached and the target is `up`.
 - **Linux**: `host-gateway` is the address of the Docker bridge (for example `172.17.0.1`), not loopback. A dev server on `127.0.0.1` is not reachable from the container, and the target would be `down`; a host firewall can block it as well. The dev server has to listen beyond loopback, for example `make run BIND_HOST=0.0.0.0` (the variable is `BIND_HOST`, the default is `127.0.0.1`). That listens on every interface, so it exposes the dev server and `/metrics` to the local network. This case is reasoned from how `host-gateway` works and was not run, and binding to the bridge address alone was not tried.
 - **Docker Desktop for Mac** was not tried.
 
 The stack keeps no data across a removal: there are no named volumes, Prometheus data is on a 256 MiB tmpfs, and `make obs-down` drops the rest. The PostgreSQL volume is separate and untouched. The Grafana setup is local only (anonymous Admin), see [Security](security.md#local-observability-stack).
+
+### Ports
+
+A variable changes only the host side of its port (`127.0.0.1:${GRAFANA_PORT:-3000}:3000`); the container side and the loopback binding stay. A sixth variable, `APP_PORT` (default 8000), is the port of the dev server on the host, which Prometheus scrapes. Set them in the shell or in `.env`: Docker Compose reads both, but `make` does not read `.env`, so `APP_PORT` has to reach make on its own, on the command line (`make run APP_PORT=8001`) or from the shell (`export APP_PORT=8001`, which compose and make both read). If compose and make get different values, Prometheus scrapes the wrong port and the target shows `down`. `DATABASE__URL` and `REDIS__URL` do not follow `POSTGRES_PORT` and `REDIS_PORT`: change them by hand to the same port.
+
+Changing `APP_PORT` while the stack is up and running `make obs-up` recreates Prometheus: the scrape target is inline `configs` content, which Compose does not hash, so the service carries the value as a label to make `up` notice. The first `make obs-up` after upgrading to this version recreates Prometheus once, because the label is new. Inline `configs.content` needs Docker Compose 2.23.1 or newer; that minimum was not run on an older version (the runs used Compose 5.5.0 and 2.40.3). `GRAFANA_PORT` also sets Grafana's root URL, so `http://localhost:GRAFANA_PORT` redirects to `http://127.0.0.1:GRAFANA_PORT`.
+
+When a port is busy, what you see depends on the Docker host:
+
+- **OrbStack** (Compose 5.5.0), a host process holds the port: nothing fails. With a process on `127.0.0.1:3000`, `make obs-up` exited 0 with every container healthy and the URL was answered by the other process (a Python `http.server` returned 404). With a process on `0.0.0.0:3000` the container's more specific `127.0.0.1` bind won. Another container holding the port fails with `Bind for 127.0.0.1:3000 failed: port is already allocated`, and the stack is left half started.
+- **Docker Engine on Linux** (29.1.3, Compose 2.40.3): `make obs-up` exits 2 and leaves the stack half started (the service with the busy port is `Created`, the others run). The message is `failed to bind host port 127.0.0.1:<port>/tcp: address already in use` when a host process holds the port and `Bind for 0.0.0.0:<port> failed: port is already allocated` when another container does (Docker prints `0.0.0.0` although the mapping is `127.0.0.1`).
+
+The fix is the same: set the variable to a free port and run `make obs-up` again, for example `GRAFANA_PORT=3001 make obs-up`. On Linux this worked without `make obs-down` first. Only the Grafana port was run busy on Linux; the other published ports use the same mapping and were not run busy.
 
 ## Environments
 
