@@ -10,6 +10,7 @@ from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.sampling import ParentBasedTraceIdRatio
 
 from ecommerce.config.settings import settings
 from ecommerce.core.db.sessions import engine
@@ -51,10 +52,14 @@ def setup_telemetry(
     log_processor: LogRecordProcessor,
     *,
     instrument_redis: bool = True,
+    sample_ratio: float = 1.0,
 ) -> Telemetry:
     """Installs the global providers; instruments the database and, by default, Redis."""
     resource = Resource({"service.name": service_name})
-    tracer_provider = TracerProvider(resource=resource)
+    # Passed explicitly, so the standard OTEL_TRACES_SAMPLER variables are ignored.
+    tracer_provider = TracerProvider(
+        resource=resource, sampler=ParentBasedTraceIdRatio(sample_ratio)
+    )
     tracer_provider.add_span_processor(span_processor)
     logger_provider = LoggerProvider(resource=resource)
     logger_provider.add_log_record_processor(log_processor)
@@ -75,4 +80,9 @@ def start_telemetry(
     if not settings.telemetry.enabled:
         return None
     processors = otlp_processors(str(settings.telemetry.endpoint))
-    return setup_telemetry(service_name, *processors, instrument_redis=instrument_redis)
+    return setup_telemetry(
+        service_name,
+        *processors,
+        instrument_redis=instrument_redis,
+        sample_ratio=settings.telemetry.trace_sample_ratio,
+    )
