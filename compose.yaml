@@ -65,6 +65,10 @@ services:
     configs:
       - source: prometheus-app-target
         target: /etc/prometheus/app-target.yml
+    # Compose hashes a config's source and target, not its content: without the value here,
+    # `up` would not recreate a running Prometheus after APP_PORT changes.
+    labels:
+      app-port: "${APP_PORT:-8000}"
     # Makes `up --wait` wait for readiness and fail when the container dies.
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]

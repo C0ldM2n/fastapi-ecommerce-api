@@ -78,14 +78,20 @@ def test_grafana_redirect_follows_the_published_port() -> None:
 def test_prometheus_scrapes_the_app_on_the_published_port() -> None:
     compose = yaml.safe_load(COMPOSE.read_text())
     prometheus = yaml.safe_load(PROMETHEUS.read_text())
+    service = compose["services"]["prometheus"]
 
     targets = [c["content"] for c in compose["configs"].values()]
-    mounted = {mount["source"] for mount in compose["services"]["prometheus"]["configs"]}
+    mounted = {mount["source"]: mount["target"] for mount in service["configs"]}
 
     assert any("host.docker.internal:${APP_PORT:-8000}" in content for content in targets)
-    assert mounted == set(compose["configs"])
-    assert "file_sd_configs" in prometheus["scrape_configs"][0]
+    assert set(mounted) == set(compose["configs"])
     assert "8000" not in PROMETHEUS.read_text()
+    # A missing file_sd file is no error: Prometheus would just have no target.
+    file_sd = prometheus["scrape_configs"][0]["file_sd_configs"]
+    assert [f for entry in file_sd for f in entry["files"]] == list(mounted.values())
+    # Compose hashes a config's source and target, not its content: without the value
+    # in the service itself, a new APP_PORT would not recreate a running Prometheus.
+    assert service["labels"]["app-port"] == "${APP_PORT:-8000}"
 
 
 def test_make_run_listens_on_app_port() -> None:
