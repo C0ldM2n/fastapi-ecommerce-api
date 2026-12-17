@@ -28,8 +28,8 @@ admin:
 	uv run python -m ecommerce.cli create-admin "$(email)"
 
 # Linux needs `make run BIND_HOST=0.0.0.0` for the Prometheus scrape; that exposes the dev server and /metrics to the LAN.
-# APP_PORT must match the one compose got: make does not read .env, so pass it here too.
 BIND_HOST ?= 127.0.0.1
+# Must match the APP_PORT compose got: make does not read .env, so pass it here too.
 APP_PORT ?= 8000
 
 run:
