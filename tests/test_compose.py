@@ -48,8 +48,12 @@ def test_published_ports_are_loopback_only() -> None:
 def test_images_have_an_explicit_tag_that_is_not_latest() -> None:
     unpinned = []
     for name, service in _services().items():
-        _, _, tag = service["image"].rpartition(":")
-        if not tag or "/" in tag or tag == "latest":
+        image: str = service["image"]
+        if "@" in image:  # pinned by digest
+            continue
+        # Only the last path segment can carry a tag: a registry port is not one.
+        _, has_tag, tag = image.rsplit("/", 1)[-1].partition(":")
+        if not has_tag or tag in ("", "latest"):
             unpinned.append(name)
 
     assert not unpinned
