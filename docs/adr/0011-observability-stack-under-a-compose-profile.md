@@ -17,7 +17,7 @@ The stack lives in `compose.yaml` under the profile `observability`: OpenTelemet
 - Loki ingests OTLP natively: `service_name` is the only index label, and `trace_id`, `span_id`, `severity_text` and the event attributes are structured metadata.
 - Tempo runs in monolithic mode (`-target=all`, no Kafka).
 - Metrics are pulled: Prometheus scrapes `/metrics` of the host app (`host.docker.internal:8000`). They do not go through the collector.
-- Grafana is provisioned from files: datasources with fixed uids, the link from a log line to its trace on `trace_id` and back, and one dashboard. Every published port is bound to `127.0.0.1`.
+- Grafana is provisioned from files: datasources with fixed uids, the link from a log line to its trace on `trace_id` and back, and one dashboard. Every published port is bound to `127.0.0.1`, and Grafana answers only to that host name.
 
 ## Consequences
 
@@ -30,7 +30,7 @@ The stack lives in `compose.yaml` under the profile `observability`: OpenTelemet
 **Negative:**
 
 - Nothing is persisted. There are no named volumes, Prometheus data is on a tmpfs, and `make obs-down` drops the rest.
-- Grafana runs with anonymous Admin access. That is safe only because the ports are on loopback; the setup must not be reused on a shared host.
+- Grafana runs with anonymous Admin access. Loopback ports keep other machines out, and `GF_SERVER_ENFORCE_DOMAIN` makes Grafana answer only to the host name `127.0.0.1`, which closes DNS rebinding from a page in the local browser. Prometheus (read-only) and the collector accept any Host header. The setup must not be reused on a shared host.
 - The stack is pinned to the versions in `compose.yaml`. The configs use names of the pinned collector (`otlp_grpc`, `otlp_http`, `queue_batch`), and Grafana 13.4 already warns that the anonymous Admin role is deprecated.
 - The collector is one more hop that can lose data. It queues in memory under a `memory_limiter`, so a long outage of Tempo or Loki can drop data. A 31 s outage of Tempo lost nothing; longer ones were not tried.
 - On Linux, `host-gateway` is the Docker bridge address, so Prometheus reaches a dev server only when it listens beyond loopback (`make run BIND_HOST=0.0.0.0`), which exposes the dev server and `/metrics` to the local network. This follows from how `host-gateway` works; it was not run on Linux.

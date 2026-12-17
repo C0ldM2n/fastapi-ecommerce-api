@@ -56,7 +56,7 @@ Every published port is bound to `127.0.0.1`, and `tests/test_compose.py` fails 
 
 A plain `docker compose down` does not do this: it ignores services of profiles that are not active, so with the stack up it removed PostgreSQL and Redis and left the five stack containers running (Compose 5.5.0). That is why `make down` names every profile. Only Prometheus and Grafana have healthchecks (the other images have no shell), so `make obs-up` cannot see a collector, Tempo or Loki that exits right after the start; `docker compose --profile observability ps` shows it.
 
-Locally, the app runs **outside compose** for hot reload: `make run`. To send telemetry to the stack, start it with `TELEMETRY__ENDPOINT=http://localhost:4318 make run` (or set the line in `.env`; it is commented in `.env.example`). Grafana is then at http://127.0.0.1:3000 and Prometheus at http://127.0.0.1:9090.
+Locally, the app runs **outside compose** for hot reload: `make run`. To send telemetry to the stack, start it with `TELEMETRY__ENDPOINT=http://localhost:4318 make run` (or set the line in `.env`; it is commented in `.env.example`). Grafana is then at http://127.0.0.1:3000 (`http://localhost:3000` redirects there) and Prometheus at http://127.0.0.1:9090.
 
 Prometheus runs in a container and scrapes the app at `host.docker.internal:8000/metrics`; the service has `extra_hosts: host.docker.internal:host-gateway` so that the name resolves on Linux too.
 

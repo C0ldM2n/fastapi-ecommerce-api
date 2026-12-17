@@ -205,7 +205,7 @@ TELEMETRY__ENDPOINT=http://localhost:4318 make run     # the API, on the host
 TELEMETRY__ENDPOINT=http://localhost:4318 make worker  # optional: worker traces and logs
 ```
 
-Instead of the variable, uncomment the `TELEMETRY__ENDPOINT` line in `.env` (it is in `.env.example`). The first `make obs-up` pulls the five images. Then open Grafana at http://127.0.0.1:3000 (the dashboard "E-commerce API" in the folder "E-commerce") and Prometheus at http://127.0.0.1:9090. `make obs-down` removes the five stack containers and keeps PostgreSQL and Redis; `make down` removes everything.
+Instead of the variable, uncomment the `TELEMETRY__ENDPOINT` line in `.env` (it is in `.env.example`). The first `make obs-up` pulls the five images. Then open Grafana at http://127.0.0.1:3000 (the dashboard "E-commerce API" in the folder "E-commerce"; `http://localhost:3000` redirects there, because Grafana answers only to the host name `127.0.0.1`) and Prometheus at http://127.0.0.1:9090. `make obs-down` removes the five stack containers and keeps PostgreSQL and Redis; `make down` removes everything.
 
 The API runs on the host, so Prometheus (in a container) scrapes it at `host.docker.internal:8000/metrics`. That works with the default dev server on `127.0.0.1` on OrbStack, where this was run. On Linux the dev server has to listen on the Docker bridge address: `make run BIND_HOST=0.0.0.0`, which also exposes the dev server and `/metrics` to the local network. The Linux case is reasoned from how `host-gateway` works, it was not run. Details: [Deployment](deployment.md#docker-compose).
 
@@ -233,7 +233,7 @@ grafana --queries--> prometheus, tempo, loki
 - **Loki** keeps `service_name` as the only index label. `trace_id`, `span_id`, `severity_text` and the event attributes (`request_id`, `path`, `status`, ...) are structured metadata, the log body is the event text (`request.completed`). Nothing else is indexed.
 - **Tempo** publishes nothing, so only the collector and Grafana reach it. It runs without Kafka and without the metrics generator.
 - **Prometheus** keeps its data on a 256 MiB tmpfs and has one scrape job. The container has `extra_hosts: host.docker.internal:host-gateway`, so the name also resolves on Linux.
-- **Grafana** gets anonymous access with the Admin role, the login form off and sign-up off, on a port that is bound to loopback only. It is for local use, see [Security](security.md#local-observability-stack).
+- **Grafana** gets anonymous access with the Admin role, the login form off and sign-up off, on a port that is bound to loopback only, and it answers only to the host name `127.0.0.1` (`GF_SERVER_DOMAIN` with `GF_SERVER_ENFORCE_DOMAIN`; other names get a redirect). It is for local use, see [Security](security.md#local-observability-stack).
 - Healthchecks exist for Prometheus and Grafana only: the other images have no shell. `make obs-up` therefore waits for those two, but it cannot see a collector, Tempo or Loki that exits right after the start; `docker compose --profile observability ps` shows it.
 
 ### Dashboard

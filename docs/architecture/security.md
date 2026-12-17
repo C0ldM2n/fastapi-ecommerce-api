@@ -171,7 +171,12 @@ See [Rate Limiting](rate-limiting.md). A global limit per client IP on `/api/` (
 
 > Status: implemented
 
-The compose profile `observability` (see [Observability](observability.md#the-local-stack)) is for local development only. Grafana runs with anonymous access and the Admin role, with the login form and sign-up off: anyone who can reach its port can read and change everything in it. That is acceptable because every published port of the stack (Grafana 3000, Prometheus 9090, the collector's OTLP port 4318) is bound to `127.0.0.1`, which `tests/test_compose.py` enforces. Tempo and Loki publish nothing and have no authentication, and the collector accepts any OTLP data. Do not publish these ports, and do not reuse this setup on a shared host or in a deployment.
+The compose profile `observability` (see [Observability](observability.md#the-local-stack)) is for local development only. Grafana runs with anonymous access and the Admin role, with the login form and sign-up off: anyone who can reach it can read and change everything in it. Two settings decide who that is:
+
+- Every published port of the stack (Grafana 3000, Prometheus 9090, the collector's OTLP port 4318) is bound to `127.0.0.1`, which `tests/test_compose.py` enforces. That keeps other machines out of the network path.
+- A web page in the local browser could still reach Grafana through DNS rebinding (a name that resolves to `127.0.0.1`), because Grafana accepts any Host header by default. So Grafana answers only to its own host name (`GF_SERVER_DOMAIN=127.0.0.1` and `GF_SERVER_ENFORCE_DOMAIN=true`): a request with another Host header gets a 301 to `http://127.0.0.1:3000`, and so does `http://localhost:3000`. Checked on the running stack: a GET and a POST with a foreign Host header both got the 301 and nothing was created.
+
+Prometheus (read-only: the lifecycle and admin APIs are off, `/-/reload` answers 403) and the collector accept any Host header. Tempo and Loki publish nothing and have no authentication, and the collector accepts any OTLP data. Do not publish these ports, and do not reuse this setup on a shared host or in a deployment.
 
 The one setting that widens the exposure is `make run BIND_HOST=0.0.0.0`, needed on Linux so that Prometheus in a container can reach the dev server: it makes the dev server and its unauthenticated `/metrics` reachable from the local network. The stack is pinned to the image versions in `compose.yaml` (Grafana 13.4 logs a deprecation warning for the anonymous Admin role, and a later version may restrict it).
 

@@ -85,7 +85,7 @@ make obs-up                                         # collector, Tempo, Loki, Pr
 TELEMETRY__ENDPOINT=http://localhost:4318 make run
 ```
 
-Grafana at http://127.0.0.1:3000 (no login) has the dashboard "E-commerce API": traffic, latency, errors, orders, resources, logs and slow traces. From a log line you open its trace, and from a trace its log lines. Prometheus is at http://127.0.0.1:9090. `make up` alone still starts only PostgreSQL and Redis, and `make obs-down` removes only the stack.
+Grafana at http://127.0.0.1:3000 (no login; `http://localhost:3000` redirects there) has the dashboard "E-commerce API": traffic, latency, errors, orders, resources, logs and slow traces. From a log line you open its trace, and from a trace its log lines. Prometheus is at http://127.0.0.1:9090. `make up` alone still starts only PostgreSQL and Redis, and `make obs-down` removes only the stack.
 
 The stack is for local development: all ports are bound to `127.0.0.1`, nothing is persisted, and Grafana is anonymous Admin. On Linux, Prometheus can reach the dev server only with `make run BIND_HOST=0.0.0.0`, which exposes the dev server and `/metrics` to the local network; see [Deployment](docs/architecture/deployment.md#docker-compose).
 
