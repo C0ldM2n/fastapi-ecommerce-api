@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation, the status changes and the expiry sweep. Planned: the soft delete, audit and versioned mixins.
+Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation, the status changes and the expiry sweep. Not built: the soft delete, audit and versioned mixins; their sections describe a design.
 
 ## Base & Naming Convention
 
@@ -118,7 +118,11 @@ Optimistic locking, for rare high-contention tables (inventory, balance).
 `src/ecommerce/core/db/sessions.py`:
 
 ```python
-engine = create_async_engine(str(settings.database.url), pool_pre_ping=True)
+engine = create_async_engine(
+    str(settings.database.url),
+    pool_pre_ping=True,
+    hide_parameters=not settings.logger.debug,
+)
 session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
 

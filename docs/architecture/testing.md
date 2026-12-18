@@ -4,6 +4,8 @@
 >
 > Exists today: pytest-asyncio, httpx `AsyncClient`, testcontainers PostgreSQL, schema built by Alembic migrations plus `alembic check`, per-test transaction rollback, `make test` (`pytest --cov`, 85% gate), and CI via `.github/workflows/ci.yml`. Module tests live in `tests/modules/` and go through HTTP; the `client` fixture swaps both `get_db` and `get_uow` for sessions on the test transaction. The category tree rules have SQL in them, so they are tested against Postgres, including a race of two concurrent moves on real commits. Checkout is tested the same way: ten parallel checkouts for the last unit, a double checkout by one user and a checkout racing an add-to-cart. Status changes are tested on real commits too: a cancel racing mark paid has one winner, and two cancels restock once. The expiry sweep is tested the same way: the expire step racing mark paid and a customer cancel on real commits (`tests/modules/test_orders_concurrency.py`), the task itself with a database error on one order (`tests/modules/test_order_tasks.py`). The rate limiter is tested against a real Redis: the counter in `tests/core/test_rate_limit.py`, the limits through HTTP in `tests/test_rate_limit.py`; `tests/conftest.py` turns it off for all other tests. Metrics and telemetry have their own files, see [Metrics and telemetry](#metrics-and-telemetry); the compose layout and the dashboard are guarded by `tests/test_compose.py` and `tests/test_dashboard.py`, see [Compose layout and dashboard](#compose-layout-and-dashboard). Planned: `FakeUnitOfWork` unit tests for services whose rules need no SQL, polyfactory factories.
 
+> Not built: unit tests with `FakeUnitOfWork` and `FakeRepository`, contract and property tests (`schemathesis`, `hypothesis`), load scenarios in `tests/load/`, and per-layer coverage targets (only the 85% total gate is enforced).
+
 ## Structure
 
 ```
@@ -35,7 +37,7 @@ A pyramid:
 
 ### Unit
 
-Planned, for services whose rules need no SQL:
+Not built (planned for services whose rules need no SQL; no service is tested this way today):
 
 - Services are tested with `FakeUnitOfWork` and `FakeRepository` (in-memory dict)
 - No real DB, no FastAPI
@@ -102,7 +104,7 @@ Two plain-file tests, no Docker and no database: they read the files in the repo
 
 ### Contract / E2E
 
-Optional:
+Not built, optional:
 
 - `schemathesis`: fuzz testing based on the OpenAPI schema; catches mismatches between the documentation and actual behavior
 - `hypothesis`: property-based tests for critical services (for example, invariants of the order `TRANSITIONS` graph)
@@ -140,10 +142,10 @@ async def test_list_products_filters_by_brand(client, db_session):
 `pytest-cov` with a threshold in CI:
 
 ```bash
-uv run pytest --cov=ecommerce --cov-fail-under=85 --cov-report=term-missing
+uv run pytest --cov   # fail_under = 85 is set in pyproject.toml
 ```
 
-Targets by layer:
+Targets by layer (not enforced, the gate is the 85% total):
 
 | Layer | Coverage |
 |-------|----------|
@@ -162,18 +164,19 @@ Targets by layer:
 ## CI
 
 ```yaml
-- ruff check .
-- ruff format --check .
-- mypy src/ecommerce
-- pytest --cov=ecommerce --cov-fail-under=85
-- pip-audit
+- uv sync --locked
+- make audit   # pip-audit over the locked runtime dependencies
+- make check   # pre-commit: ruff check and format, mypy --strict, uv lock check
+- make test    # pytest --cov, fails below 85%
+- docker compose --profile observability config --quiet
+- docker build .
 ```
 
 Tests with testcontainers require Docker on the CI runner, which is standard for GitHub Actions Ubuntu.
 
 ## Performance & Load
 
-Not part of unit/integration, but lives in `tests/load/` (optional):
+*Not built.* There is no `tests/load/`; the load runs behind the numbers in [Observability](observability.md) were ad hoc. The plan, not part of unit/integration, optional:
 
 - `locust` or `k6` scenarios
 - Run manually or once a week in CI
