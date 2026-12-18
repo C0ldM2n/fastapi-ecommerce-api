@@ -1,8 +1,10 @@
 # Deployment
 
-> Status: partially implemented
+> Status: local and CI implemented; remote environments and releases are design only
 >
-> Exists today: a multi-stage uv `Dockerfile` (non-root user, no migrations on startup), `compose.yaml` with PostgreSQL and Redis and, under the profile `observability`, a local observability stack, `make up`, `make down`, `make obs-up`, `make obs-down`, `make migrate`, `make run`, `make worker`, `make scheduler` (the production process layout is documented, not yet a manifest), and GitHub Actions CI in `.github/workflows/ci.yml` (`uv sync --locked`, `make check`, `make test`, a validation of the compose profile, docker build).
+> Exists today: a multi-stage uv `Dockerfile` (non-root user, no migrations on startup), `compose.yaml` with PostgreSQL and Redis and, under the profile `observability`, a local observability stack, `make up`, `make down`, `make obs-up`, `make obs-down`, `make migrate`, `make run`, `make worker`, `make scheduler` (the production process layout is documented, not yet a manifest), and GitHub Actions CI in `.github/workflows/ci.yml` (`uv sync --locked`, `make audit`, `make check`, `make test`, a validation of the compose profile, docker build).
+>
+> Design only, not built (each is marked in its section): the `dev`, `staging` and `production` environments and the `SERVICE__STAGE` setting, Kubernetes manifests and the migration Job, blue-green and rolling updates, a CI job that pushes the image, the `gitleaks` and `commitizen` pre-commit hooks, tag-push releases with a CHANGELOG, a production manifest for the observability stack, and read replicas.
 
 ## Dockerfile
 
@@ -98,7 +100,7 @@ The fix is the same: set the variable to a free port and run `make obs-up` again
 | `staging` | k8s, secrets from vault, production-like environment |
 | `production` | k8s, blue-green / rolling update |
 
-The `SERVICE__STAGE` env var is the single source of truth about the environment. `Settings.service.stage` is used in code for feature flags and conditional initialization (debug logging only in `local`/`dev`).
+*Design only, not built.* Only `local` exists today; the `dev` row becomes real with the live demo. The `SERVICE__STAGE` setting that was meant to tell the environments apart is not in the code. Debug logging is switched by `LOGGER__DEBUG`.
 
 ## Migrations in CI/CD
 
@@ -108,7 +110,7 @@ Migrations are **not run at app startup**. They are a separate pipeline step:
 alembic upgrade head    # before deploying the new version
 ```
 
-Otherwise, during a rolling update several pods would try to migrate at the same time, causing a conflict. In k8s this is usually implemented as a **Job** (a one-off task) before scaling the deployment.
+Otherwise, during a rolling update several pods would try to migrate at the same time, causing a conflict. In k8s this is usually implemented as a **Job** (a one-off task) before scaling the deployment. *Design only: there is no Kubernetes manifest, so no Job; locally `make migrate` is the step.*
 
 For backwards-incompatible migrations, use two stages:
 
@@ -120,18 +122,22 @@ This allows zero downtime even when the structure changes.
 
 ## CI: GitHub Actions
 
-See [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml): on every pull request and push to `main` it runs `uv sync --locked`, `make check` (ruff, mypy, lock check), `make test` (testcontainers PostgreSQL, 85% coverage gate), `docker compose --profile observability config --quiet` (checks that the compose file is valid with the profile switched on; no image is pulled and the stack is not started) and `docker build`.
+See [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml): on every pull request and push to `main` it runs `uv sync --locked`, `make audit` (`pip-audit` over the locked runtime dependencies), `make check` (ruff, mypy, lock check), `make test` (testcontainers PostgreSQL, 85% coverage gate), `docker compose --profile observability config --quiet` (checks that the compose file is valid with the profile switched on; no image is pulled and the stack is not started) and `docker build`.
 
-A separate job builds & pushes the Docker image on push to main / on a tag.
+*Design only, not built:* a separate job that builds and pushes the Docker image on a push to `main` or on a tag. Today CI only runs `docker build` to check that the image builds.
 
 ## Pre-commit
 
-Locally, the same checks plus:
+`.pre-commit-config.yaml` runs file hygiene (YAML and TOML syntax, end of file, trailing whitespace), `ruff` check and format, the `uv lock` check and `mypy`; `make check` runs the same hooks in CI.
 
-- `gitleaks`: scans for leaked secrets
+*Design only, not built:*
+
+- `gitleaks`: scans for leaked secrets (GitHub secret scanning and push protection cover this on the server side)
 - `commitizen` or `conventional-commits-lint`: for formalized commit messages
 
 ## Releases
+
+*Design only, not built.* There are no tags, no release workflow and no CHANGELOG, and none is planned for v1.
 
 - **Semver** via tags (`v1.2.3`)
 - **CHANGELOG.md** via `git-cliff` (generated from conventional commits)
@@ -155,7 +161,9 @@ See [Security -> Secrets Management](security.md#secrets-management).
 
 ## Scaling
 
+Guidance for a deployment that does not exist yet; nothing here is automated.
+
 - The app is stateless: scale horizontally by adding pods
 - Sticky sessions are not needed (stateless JWT)
-- DB: vertical scale + read replicas (via an `engine` with two URLs and read/write routing)
+- DB: vertical scale + read replicas (*design only*: the app has one engine and one URL, with no read/write routing)
 - Background workers: a separate deployment, scaled by queue depth; the scheduler is a separate deployment pinned to one replica
