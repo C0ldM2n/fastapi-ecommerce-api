@@ -1,4 +1,4 @@
-.PHONY: install up down obs-up obs-down migrate revision admin run worker scheduler test check
+.PHONY: install up down obs-up obs-down migrate revision admin run worker scheduler test check audit
 
 install:
 	uv sync
@@ -48,3 +48,10 @@ test:
 
 check:
 	uv run pre-commit run --all-files
+
+# Runtime dependencies only (dev tools are covered by Dependabot alerts). `uv audit` is
+# still experimental, so the version of pip-audit is pinned here.
+audit:
+	@req=$$(mktemp) && uv export --locked --no-dev --no-emit-project --quiet -o $$req \
+		&& uvx pip-audit@2.10.1 --requirement $$req --no-deps --disable-pip; \
+		status=$$?; rm -f $$req; exit $$status

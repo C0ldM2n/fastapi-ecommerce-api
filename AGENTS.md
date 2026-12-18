@@ -15,6 +15,7 @@ make worker    # Taskiq worker (runs the expiry sweep); needs Redis
 make scheduler # Taskiq scheduler, run exactly one; fires the sweep every minute
 make test      # pytest on testcontainers PostgreSQL and Redis, fails below 85% coverage (Docker required)
 make check     # pre-commit: ruff, mypy --strict, uv lock check
+make audit     # pip-audit over the locked runtime dependencies (CI runs it too)
 make revision m="add brands"   # autogenerate a migration
 ```
 
