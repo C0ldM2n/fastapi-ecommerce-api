@@ -77,6 +77,23 @@ src/ecommerce/
     └── orders/
 ```
 
+## Observability configs
+
+`observability/` at the repository root holds the files that the compose profile `observability` mounts into its containers, see [Observability](observability.md#the-local-stack):
+
+```
+observability/
+├── otel-collector.yaml       # OTLP/HTTP in; traces to Tempo, logs to Loki
+├── tempo.yaml                # monolithic mode, local storage
+├── loki.yaml                 # single binary, local storage, structured metadata allowed
+├── prometheus.yml            # scrape job; its target is in compose.yaml (APP_PORT)
+└── grafana/
+    ├── provisioning/
+    │   ├── datasources/datasources.yaml   # prometheus, tempo, loki and the log/trace links
+    │   └── dashboards/dashboards.yaml     # file provider, folder "E-commerce"
+    └── dashboards/ecommerce-api.json      # the dashboard
+```
+
 ## Module template
 
 A module holds only the files it needs. `brands` is model, schemas, repository and router, with CRUD from `CRUDService`; `categories` adds `service.py` and `exceptions.py` for the tree rules; `products` holds two models (a product and its variants) with a service each. The full set of files a module may have:

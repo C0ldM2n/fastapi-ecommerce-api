@@ -17,4 +17,5 @@ jobs:
       - run: uv sync --locked
       - run: make check
       - run: make test
+      - run: docker compose --profile observability config --quiet
       - run: docker build .

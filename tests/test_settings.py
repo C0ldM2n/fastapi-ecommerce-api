@@ -18,6 +18,8 @@ from ecommerce.config.settings import Rate, RateLimitSettings, load_settings
         ("ORDERS__CURRENCY", "usd"),
         ("ORDERS__RESERVATION_TTL", "PT0S"),
         ("TELEMETRY__ENDPOINT", "localhost:4318"),
+        ("TELEMETRY__TRACE_SAMPLE_RATIO", "1.5"),
+        ("TELEMETRY__TRACE_SAMPLE_RATIO", "-0.1"),
     ],
 )
 def test_invalid_env_exits_with_variable_name(
@@ -107,6 +109,24 @@ def test_empty_telemetry_endpoint_means_off(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("TELEMETRY__ENDPOINT", "")
 
     assert load_settings().telemetry.endpoint is None
+
+
+def test_traces_are_all_kept_by_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("TELEMETRY__TRACE_SAMPLE_RATIO", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert load_settings().telemetry.trace_sample_ratio == 1.0
+
+
+@pytest.mark.parametrize(("value", "ratio"), [("0", 0.0), ("0.25", 0.25), ("1", 1.0)])
+def test_trace_sample_ratio_reads_env(
+    monkeypatch: pytest.MonkeyPatch, value: str, ratio: float
+) -> None:
+    monkeypatch.setenv("TELEMETRY__TRACE_SAMPLE_RATIO", value)
+
+    assert load_settings().telemetry.trace_sample_ratio == ratio
 
 
 def test_auth_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -49,6 +49,10 @@ from ecommerce.uow import AppUnitOfWork
 
 BRANDS = "/api/v1/brands"
 REGISTER = "/api/v1/auth/register"
+TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
+PARENT_SPAN_ID = "b7ad6b7169203331"
+SAMPLED_PARENT = {"traceparent": f"00-{TRACE_ID}-{PARENT_SPAN_ID}-01"}
+UNSAMPLED_PARENT = {"traceparent": f"00-{TRACE_ID}-{PARENT_SPAN_ID}-00"}
 # (TELEMETRY__ENDPOINT, whether logs are exported)
 ENDPOINTS = [(None, False), (HttpUrl("http://collector:4318"), True)]
 
@@ -136,6 +140,36 @@ def logs(exporters: Exporters) -> InMemoryLogRecordExporter:
     return exporters.logs
 
 
+@pytest.fixture
+def sample_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Callable[[float], InMemorySpanExporter]]:
+    # The app resolves the global provider per request, so swapping the getter is enough.
+    providers: list[TracerProvider] = []
+
+    def install(ratio: float) -> InMemorySpanExporter:
+        spans = InMemorySpanExporter()
+        # The session fixture owns the real global providers and instrumentation.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(trace, "set_tracer_provider", Mock())
+            patch.setattr(otel_logs, "set_logger_provider", Mock())
+            patch.setattr(telemetry, "RedisInstrumentor", Mock())
+            patch.setattr(telemetry, "SQLAlchemyInstrumentor", Mock())
+            provider = setup_telemetry(
+                "sampled",
+                SimpleSpanProcessor(spans),
+                SimpleLogRecordProcessor(InMemoryLogRecordExporter()),
+                sample_ratio=ratio,
+            ).tracer_provider
+        providers.append(provider)
+        monkeypatch.setattr(trace, "get_tracer_provider", lambda: provider)
+        return spans
+
+    yield install
+    for provider in providers:
+        provider.shutdown()
+
+
 def server_span(spans: InMemorySpanExporter) -> ReadableSpan:
     (span,) = [s for s in spans.get_finished_spans() if s.kind == SpanKind.SERVER]
     return span
@@ -187,6 +221,115 @@ async def test_probes_and_scrapes_are_not_traced(
     assert (await client.get(path)).status_code == 200
 
     assert spans.get_finished_spans() == ()
+
+
+async def test_ratio_zero_keeps_no_request_span_and_still_serves_the_request(
+    client: AsyncClient, sample_at: Callable[[float], InMemorySpanExporter]
+) -> None:
+    spans = sample_at(0.0)
+
+    response = await client.get(BRANDS, headers={"X-Request-ID": "req-1"})
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "req-1"
+    assert spans.get_finished_spans() == ()
+
+
+async def test_ratio_one_keeps_the_request_span(
+    client: AsyncClient, sample_at: Callable[[float], InMemorySpanExporter]
+) -> None:
+    spans = sample_at(1.0)
+
+    assert (await client.get(BRANDS)).status_code == 200
+
+    assert server_span(spans).attributes is not None
+
+
+async def test_the_standard_sampler_variables_are_ignored(
+    client: AsyncClient,
+    sample_at: Callable[[float], InMemorySpanExporter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_off")
+    spans = sample_at(1.0)
+
+    await client.get(BRANDS)
+
+    assert server_span(spans).attributes is not None
+
+
+async def test_a_sampled_parent_is_kept_even_at_ratio_zero(
+    client: AsyncClient, sample_at: Callable[[float], InMemorySpanExporter]
+) -> None:
+    spans = sample_at(0.0)
+
+    await client.get(BRANDS, headers=SAMPLED_PARENT)
+
+    server = server_span(spans)
+    assert server.context is not None
+    assert server.parent is not None
+    assert format(server.context.trace_id, "032x") == TRACE_ID
+    assert format(server.parent.span_id, "016x") == PARENT_SPAN_ID
+
+
+async def test_an_unsampled_parent_is_dropped_even_at_ratio_one(
+    client: AsyncClient, sample_at: Callable[[float], InMemorySpanExporter]
+) -> None:
+    spans = sample_at(1.0)
+
+    assert (await client.get(BRANDS, headers=UNSAMPLED_PARENT)).status_code == 200
+
+    assert spans.get_finished_spans() == ()
+
+
+@pytest.mark.parametrize(("ratio", "kept"), [(0.0, False), (1.0, True)])
+def test_a_root_span_outside_a_request_follows_the_ratio(
+    sample_at: Callable[[float], InMemorySpanExporter], ratio: float, kept: bool
+) -> None:
+    # The worker's expiry sweep is such a span.
+    spans = sample_at(ratio)
+
+    with trace.get_tracer("worker").start_as_current_span("sweep"):
+        pass
+
+    assert bool(spans.get_finished_spans()) is kept
+
+
+async def test_logs_of_an_unsampled_request_are_exported_with_its_trace_id(
+    client: AsyncClient,
+    sample_at: Callable[[float], InMemorySpanExporter],
+    logs: InMemoryLogRecordExporter,
+) -> None:
+    spans = sample_at(1.0)
+
+    await client.get(BRANDS, headers=UNSAMPLED_PARENT)
+
+    assert spans.get_finished_spans() == ()
+    (completed,) = [
+        r.log_record
+        for r in logs.get_finished_logs()
+        if r.log_record.body == "request.completed"
+    ]
+    assert format(completed.trace_id or 0, "032x") == TRACE_ID
+
+
+async def test_logs_of_an_unsampled_root_request_carry_a_trace_id_too(
+    client: AsyncClient,
+    sample_at: Callable[[float], InMemorySpanExporter],
+    logs: InMemoryLogRecordExporter,
+) -> None:
+    spans = sample_at(0.0)
+
+    await client.get(BRANDS)
+
+    assert spans.get_finished_spans() == ()
+    (completed,) = [
+        r.log_record
+        for r in logs.get_finished_logs()
+        if r.log_record.body == "request.completed"
+    ]
+    assert completed.trace_id
+    assert completed.span_id
 
 
 @pytest.mark.parametrize(("password", "status"), [("short", 422), ("correct horse", 201)])
@@ -418,6 +561,7 @@ def test_start_telemetry_exports_to_the_configured_endpoint(
 ) -> None:
     setup = Mock()
     monkeypatch.setattr(settings.telemetry, "endpoint", HttpUrl("http://collector:4318"))
+    monkeypatch.setattr(settings.telemetry, "trace_sample_ratio", 0.25)
     monkeypatch.setattr(
         telemetry, "otlp_processors", lambda url: (f"spans {url}", f"logs {url}")
     )
@@ -430,6 +574,7 @@ def test_start_telemetry_exports_to_the_configured_endpoint(
         "spans http://collector:4318/",
         "logs http://collector:4318/",
         instrument_redis=instrument_redis,
+        sample_ratio=0.25,
     )
 
 

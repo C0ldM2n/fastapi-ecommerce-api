@@ -31,6 +31,8 @@ def _empty_is_none(value: object) -> object:
 class TelemetrySettings(BaseModel):
     # OTLP/HTTP base URL of the collector; unset or empty turns trace and log export off.
     endpoint: Annotated[HttpUrl | None, BeforeValidator(_empty_is_none)] = None
+    # Share of new traces kept (1.0 all, 0.0 none); a parent's decision always wins.
+    trace_sample_ratio: float = Field(1.0, ge=0.0, le=1.0)
 
     @property
     def enabled(self) -> bool:

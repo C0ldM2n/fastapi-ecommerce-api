@@ -1,4 +1,4 @@
-.PHONY: install up down migrate revision admin run worker scheduler test check
+.PHONY: install up down obs-up obs-down migrate revision admin run worker scheduler test check
 
 install:
 	uv sync
@@ -7,8 +7,16 @@ install:
 up:
 	docker compose up -d --wait
 
+# Profile services are ignored by a plain `down`, so name every profile.
 down:
-	docker compose down
+	docker compose --profile "*" down
+
+obs-up:
+	docker compose --profile observability up -d --wait
+
+# Keeps postgres and redis running; `make down` removes everything, profile services included.
+obs-down:
+	docker compose rm --stop --force --volumes otel-collector tempo loki prometheus grafana
 
 migrate:
 	uv run alembic upgrade head
@@ -19,8 +27,14 @@ revision:
 admin:
 	uv run python -m ecommerce.cli create-admin "$(email)"
 
+# Linux: Prometheus reaches the host at the docker0 address (`docker network inspect bridge`), so use
+# `make run BIND_HOST=172.17.0.1`; 0.0.0.0 also works but exposes the dev server and /metrics to the LAN.
+BIND_HOST ?= 127.0.0.1
+# Must match the APP_PORT compose got: make does not read .env, so pass it here too.
+APP_PORT ?= 8000
+
 run:
-	uv run fastapi dev src/ecommerce/main.py
+	uv run fastapi dev src/ecommerce/main.py --host $(BIND_HOST) --port $(APP_PORT)
 
 worker:
 	uv run taskiq worker ecommerce.core.tasks:broker ecommerce.modules.orders.tasks
