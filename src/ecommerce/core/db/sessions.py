@@ -9,6 +9,9 @@ from ecommerce.config.settings import settings
 engine = create_async_engine(
     str(settings.database.url),
     pool_pre_ping=True,
+    pool_size=settings.database.pool_size,
+    max_overflow=settings.database.max_overflow,
+    pool_timeout=settings.database.pool_timeout,
     hide_parameters=not settings.logger.debug,
 )
 session_factory = async_sessionmaker(engine, expire_on_commit=False)

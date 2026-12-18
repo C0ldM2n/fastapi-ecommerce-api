@@ -41,6 +41,11 @@ class TelemetrySettings(BaseModel):
 
 class DatabaseSettings(BaseModel):
     url: Annotated[PostgresDsn, UrlConstraints(allowed_schemes=["postgresql+asyncpg"])]
+    # Per process, and the defaults are SQLAlchemy's own. Sum of the sizes over every
+    # API, worker and scheduler process must stay below the server's max_connections.
+    pool_size: int = Field(5, ge=1)
+    max_overflow: int = Field(10, ge=0)
+    pool_timeout: float = Field(30, gt=0)  # seconds to wait for a free connection
 
 
 class RedisSettings(BaseModel):

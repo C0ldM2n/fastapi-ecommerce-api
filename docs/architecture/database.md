@@ -121,6 +121,9 @@ Optimistic locking, for rare high-contention tables (inventory, balance).
 engine = create_async_engine(
     str(settings.database.url),
     pool_pre_ping=True,
+    pool_size=settings.database.pool_size,
+    max_overflow=settings.database.max_overflow,
+    pool_timeout=settings.database.pool_timeout,
     hide_parameters=not settings.logger.debug,
 )
 session_factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -138,6 +141,7 @@ Important:
 
 - `expire_on_commit=False` is critical for async, otherwise reading attributes after a commit triggers implicit IO
 - `pool_pre_ping=True` checks the connection before use (protection against closed connections)
+- The pool is per process: `DATABASE__POOL_SIZE`, `DATABASE__MAX_OVERFLOW` and `DATABASE__POOL_TIMEOUT` default to SQLAlchemy's 5, 10 and 30 seconds. Every API process, the worker and the scheduler each hold their own pool, so their `pool_size + max_overflow` summed must stay below the PostgreSQL `max_connections` (100 by default)
 
 ## Repository
 
