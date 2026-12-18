@@ -190,6 +190,7 @@ The one setting that widens the exposure is on the Linux side. On Linux the dev 
 - ID parameters use `Annotated[int, Path(gt=0)]` or `Annotated[UUID, Path()]`
 - SQL injection is not possible (SQLAlchemy parameterized queries)
 - HTML in fields is escaped on the frontend; the backend stores it as-is, or sanitizes it with `bleach` if it ends up in HTML output
+- A request body is limited to `HTTP__MAX_BODY_SIZE` bytes (1 MiB by default) by Starlette's `RequestBodyLimitMiddleware`, innermost in the stack, so the rate limiter still counts the request. A chunked body is counted as it arrives and gets a `413` problem+json. When `Content-Length` already says it is too large, Starlette answers itself with a plain `text/plain` `413`, the one error that is not problem+json.
 
 ## Sensitive Data in Models
 

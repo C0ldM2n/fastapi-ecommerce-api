@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette_compress import CompressMiddleware
 
 from ecommerce.api import health
@@ -58,6 +59,10 @@ def create_app() -> FastAPI:
             "auto_configure": False,
             "exclude": skip_telemetry,
         },
+    )
+    # Innermost: the rate limiter still counts a request that sends too much.
+    app.add_middleware(
+        RequestBodyLimitMiddleware, max_body_size=settings.http.max_body_size
     )
     # Added before request_context, so 429s carry a request id.
     app.add_middleware(RateLimitMiddleware)

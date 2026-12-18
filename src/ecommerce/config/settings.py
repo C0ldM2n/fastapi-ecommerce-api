@@ -91,6 +91,11 @@ class RateLimitSettings(BaseModel):
     registration: RateSetting = Rate(3, 3600)
 
 
+class HttpSettings(BaseModel):
+    # Bytes; the largest legitimate body is a batch of 100 variants, far below this.
+    max_body_size: int = Field(1024 * 1024, ge=1)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_nested_delimiter="__", extra="ignore"
@@ -102,6 +107,7 @@ class Settings(BaseSettings):
     catalog: CatalogSettings = CatalogSettings()
     orders: OrderSettings = OrderSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
+    http: HttpSettings = HttpSettings()
     # Validating an empty default reports DATABASE__URL instead of DATABASE.
     database: DatabaseSettings = Field(default_factory=dict, validate_default=True)
     redis: RedisSettings = Field(default_factory=dict, validate_default=True)
