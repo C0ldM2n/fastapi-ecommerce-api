@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Authentication and authorization (RBAC) are built. Rate limiting is built too, and so is dependency vulnerability scanning. Security headers, CORS, the audit trail and idempotency are planned; their sections below are design only and are marked so.
+Authentication and authorization (RBAC) are built. Rate limiting is built too, and so is dependency vulnerability scanning. Not built: security headers, CORS, the audit trail and idempotency; their sections below are design only and are marked so.
 
 ## Authentication
 

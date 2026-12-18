@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: Redis (`core/redis.py`), the count cache (`core/counts.py`) and background tasks (`core/tasks.py`, the reservation expiry sweep in `modules/orders/tasks.py`). Planned: the `CacheBackend` abstraction, entity caching, HTTP caching and tasks that send email or webhooks.
+Implemented: Redis (`core/redis.py`), the count cache (`core/counts.py`) and background tasks (`core/tasks.py`, the reservation expiry sweep in `modules/orders/tasks.py`). Not built: the `CacheBackend` abstraction, entity caching, invalidation through events, HTTP caching (`ETag` and `Cache-Control`) and tasks that send email or webhooks. The sections about them describe a design.
 
 ## Count cache
 

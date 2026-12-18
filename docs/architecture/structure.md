@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented today under `src/ecommerce/`: `config/settings.py`, `main.py`, `api/health.py`, `core/db/` (`model.py`, `sessions.py`, `mixins/timestamp.py`, `mixins/uuid_pk.py`), `core/exceptions/` (`base.py`, `handlers.py`, `db.py`), `core/pagination/`, `core/observability/` (`logging.py`, `middleware.py`, `metrics.py`, `telemetry.py`), `core/crud.py`, `core/slug.py`, `core/redis.py`, `core/counts.py`, `core/tasks.py`, `core/security/` (`tokens.py`, `passwords.py`), `interfaces/` (`repository.py`, `unit_of_work.py`), `infrastructure/` (`repository.py`, `unit_of_work.py`), `uow.py`, `cache.py`, `cli.py`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (checkout, the customer read and cancel routes, the admin list, read and status change routes, and `tasks.py` with the expiry sweep). The rest of the tree is the target layout.
+Implemented today under `src/ecommerce/`: `config/settings.py`, `main.py`, `api/health.py`, `core/db/` (`model.py`, `sessions.py`, `mixins/timestamp.py`, `mixins/uuid_pk.py`), `core/exceptions/` (`base.py`, `handlers.py`, `db.py`), `core/pagination/`, `core/observability/` (`logging.py`, `middleware.py`, `metrics.py`, `telemetry.py`), `core/crud.py`, `core/slug.py`, `core/redis.py`, `core/counts.py`, `core/tasks.py`, `core/security/` (`tokens.py`, `passwords.py`), `interfaces/` (`repository.py`, `unit_of_work.py`), `infrastructure/` (`repository.py`, `unit_of_work.py`), `uow.py`, `cache.py`, `cli.py`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (checkout, the customer read and cancel routes, the admin list, read and status change routes, and `tasks.py` with the expiry sweep). Not built: `core/db/mixins/soft_delete.py` and `audit.py`, `core/events/`, `core/cache/` and `interfaces/cache.py`, `core/security/headers.py`, `core/deps/` and the per-module `events.py`. They stay in the tree below as the target layout and are marked there.
 
 The approach is a **modular monolith**: each domain lives in its own folder and is self-contained. This improves cohesion, makes it easier to extract a module into a separate service later, and keeps feature work local.
 
@@ -24,25 +24,25 @@ src/ecommerce/
 │   │   └── mixins/
 │   │       ├── uuid_pk.py    # UUIDv7 primary key
 │   │       ├── timestamp.py
-│   │       ├── soft_delete.py
-│   │       └── audit.py
+│   │       ├── soft_delete.py    # not built
+│   │       └── audit.py          # not built
 │   ├── exceptions/
 │   │   ├── base.py           # AppError + hierarchy
 │   │   ├── db.py             # IntegrityError -> 409/422 mapping
 │   │   └── handlers.py       # FastAPI handlers (RFC 7807)
 │   ├── events/
-│   │   ├── bus.py            # In-process EventBus
-│   │   └── base.py           # DomainEvent base
+│   │   ├── bus.py            # In-process EventBus (not built)
+│   │   └── base.py           # DomainEvent base (not built)
 │   ├── redis.py              # Redis client, get_redis dependency
 │   ├── counts.py             # VersionedCounts: cached totals invalidated by INCR
 │   ├── tasks.py              # Taskiq broker, scheduler, worker startup/shutdown (logging, telemetry)
 │   ├── cache/
-│   │   ├── backend.py        # AbstractCache Protocol
-│   │   └── redis.py          # RedisCache
+│   │   ├── backend.py        # AbstractCache Protocol (not built)
+│   │   └── redis.py          # RedisCache (not built)
 │   ├── security/
 │   │   ├── tokens.py         # issue/decode JWTs
 │   │   ├── passwords.py      # argon2 hash/verify
-│   │   └── headers.py        # security headers middleware
+│   │   └── headers.py        # security headers middleware (not built)
 │   ├── crud.py               # CRUDService[Model, Create, Update]
 │   ├── slug.py               # slugify, Slug/Name types, name+slug create schema
 │   ├── pagination/
@@ -54,7 +54,7 @@ src/ecommerce/
 │   │   ├── metrics.py        # Prometheus metrics, MetricsMiddleware, GET /metrics
 │   │   └── telemetry.py      # OpenTelemetry providers, OTLP exporters, instrumentation
 │   ├── rate_limit.py         # sliding window counter in Redis, middleware, RateLimit dependency
-│   └── deps/                 # Cross-cutting DI (current_user, etc.)
+│   └── deps/                 # Cross-cutting DI (not built; current_user lives in modules/auth/deps.py)
 │
 ├── api/
 │   └── health.py             # /health/live and /health/ready
@@ -62,7 +62,7 @@ src/ecommerce/
 ├── interfaces/               # Protocol contracts - the core's public API
 │   ├── repository.py         # Repository[T], Slice[T]
 │   ├── unit_of_work.py       # UnitOfWork
-│   └── cache.py              # CacheBackend
+│   └── cache.py              # CacheBackend (not built)
 │
 ├── infrastructure/           # Generic SQLAlchemy implementations
 │   ├── repository.py         # SQLAlchemyRepository[Model]
@@ -109,7 +109,7 @@ modules/{name}/
 ├── tasks.py         # Taskiq tasks (entrypoint like the router); see orders
 ├── deps.py          # Module-level DI: get_service, get_repo
 ├── exceptions.py    # Module-specific exceptions (inherit core AppError)
-└── events.py        # Domain events of this module
+└── events.py        # Domain events of this module (not built in any module yet)
 ```
 
 ## Dependency rules
