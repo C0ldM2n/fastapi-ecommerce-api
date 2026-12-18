@@ -17,6 +17,7 @@ v1 is complete:
 - Reservation expiry: a Taskiq scheduler fires a sweep every minute that cancels pending orders past their `expires_at` and returns the stock, one transaction per order, safe against racing payments and cancels; run it with `make worker` and `make scheduler`
 - Rate limiting: a sliding window counter in Redis, a global per-IP limit on `/api/` and stricter limits on login and registration; the global limit fails open and the auth limits fail closed when Redis is down
 - Observability: JSON logs with a request id and trace ids and masked secrets, Prometheus metrics at `/metrics` (requests by route template, database pool, orders, stock reservation failures), and OpenTelemetry traces and logs over OTLP from the API and the worker when `TELEMETRY__ENDPOINT` is set; a local stack (collector, Tempo, Loki, Prometheus, Grafana) with one dashboard runs under the compose profile `observability`
+- Compression: responses of 1000 bytes and more are compressed with zstd, brotli or gzip, whichever the client accepts first in that order
 
 ## Stack
 

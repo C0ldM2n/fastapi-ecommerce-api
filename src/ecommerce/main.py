@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from starlette_compress import CompressMiddleware
 
 from ecommerce.api import health
 from ecommerce.config.settings import settings
@@ -60,6 +61,10 @@ def create_app() -> FastAPI:
     )
     # Added before request_context, so 429s carry a request id.
     app.add_middleware(RateLimitMiddleware)
+    # Outside the rate limiter, so 429s are compressed too. Inside request_context:
+    # an "http" middleware re-streams bodies in chunks, and a chunked response
+    # skips minimum_size.
+    app.add_middleware(CompressMiddleware, minimum_size=1000)
     app.middleware("http")(request_context)
     # Added last, so it is outermost and also counts 429s and 500s.
     app.add_middleware(MetricsMiddleware)

@@ -38,6 +38,7 @@ Redis errors map to 503 through the global handler: authentication fails closed 
 - If the database or Redis fails right after `GETDEL`, the old refresh token is already spent and the user logs in again.
 - Refresh token reuse detection (revoking the whole token family when a spent token is replayed) is not built.
 - Login and register are limited per client IP (5 per minute and 3 per hour by default), because each attempt costs one argon2 hash (about 64 MiB of memory, run in the default thread pool). The limit is by IP only: there is no per-email limit, so guessing one account's password from many addresses is not caught. If Redis is down these two endpoints return 503 rather than skip the limit.
+- Responses are compressed. The responses that carry tokens (login, refresh) reflect no request input, so BREACH has no attacker-chosen text next to the secret to measure; that holds for zstd, brotli and gzip alike.
 
 ### CSRF and enumeration
 
