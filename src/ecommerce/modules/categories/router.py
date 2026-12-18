@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query, status
 
 from ecommerce.cache import CatalogCounts
 from ecommerce.config.settings import settings
+from ecommerce.core.http_cache import public_cache
 from ecommerce.core.pagination.offset import OffsetParams, Page
 from ecommerce.modules.auth.deps import requires
 from ecommerce.modules.auth.permissions import Permission
@@ -25,7 +26,9 @@ def get_service(uow: UoW, counts: CatalogCounts) -> CategoryService:
 
 Service = Annotated[CategoryService, Depends(get_service)]
 
-router = APIRouter(prefix="/categories", tags=["categories"])
+router = APIRouter(
+    prefix="/categories", tags=["categories"], dependencies=[Depends(public_cache)]
+)
 admin_router = APIRouter(
     prefix="/admin/categories",
     tags=["admin"],

@@ -56,6 +56,8 @@ class AuthSettings(BaseModel):
 
 class CatalogSettings(BaseModel):
     max_category_depth: int = Field(5, ge=1)
+    # Seconds a client may reuse a brand or category read; a write shows up after this.
+    cache_max_age: int = Field(60, ge=0)
 
 
 class OrderSettings(BaseModel):
