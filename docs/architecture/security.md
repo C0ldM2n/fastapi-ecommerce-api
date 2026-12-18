@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Authentication and authorization (RBAC) are built. Rate limiting is built too. Security headers, CORS, dependency vulnerability scanning, the audit trail and idempotency are planned; their sections below are design only and are marked so.
+Authentication and authorization (RBAC) are built. Rate limiting is built too, and so is dependency vulnerability scanning. Security headers, CORS, the audit trail and idempotency are planned; their sections below are design only and are marked so.
 
 ## Authentication
 
@@ -199,11 +199,13 @@ The one setting that widens the exposure is on the Linux side. On Linux the dev 
 
 ## Dependency Vulnerabilities
 
-> Status: planned
+> Status: implemented
 
-CI runs `pip-audit` (or `uv audit` once it stabilizes) and fails on known CVEs.
+CI runs `make audit`, which exports the locked runtime dependencies (`uv export --no-dev`) and checks them with `pip-audit` (version pinned in the `Makefile`) against the known-vulnerabilities databases; a finding fails the build. Dev tools are not audited by this step. `uv audit` would do the same without the export, but uv marks it experimental, so it is not used yet.
 
-`dependabot` or `renovate` open automatic PRs to update dependencies.
+Dependabot opens the update PRs. `.github/dependabot.yml` sets weekly version updates for the `uv` and `github-actions` ecosystems, minor and patch updates grouped per ecosystem, and a 7-day cooldown: a release younger than a week is not proposed, which is the main defense against a hijacked release. Security updates bypass the cooldown and are switched on in the repository settings, not in the file.
+
+Vulnerabilities in this project itself are reported privately, see [SECURITY.md](../../SECURITY.md).
 
 ## Audit Trail
 
