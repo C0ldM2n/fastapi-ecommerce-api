@@ -96,6 +96,9 @@ class RateLimitSettings(BaseModel):
 class HttpSettings(BaseModel):
     # Bytes; the largest legitimate body is a batch of 100 variants, far below this.
     max_body_size: int = Field(1024 * 1024, ge=1)
+    # Accepted Host header values (port ignored); "*" accepts any. As an env var it is
+    # JSON: HTTP__ALLOWED_HOSTS='["api.example.com", "localhost"]'.
+    allowed_hosts: list[str] = ["*"]
 
 
 class Settings(BaseSettings):

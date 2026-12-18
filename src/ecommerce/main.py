@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette_compress import CompressMiddleware
 
 from ecommerce.api import health
@@ -19,6 +20,7 @@ from ecommerce.core.observability.middleware import request_context
 from ecommerce.core.observability.telemetry import start_telemetry
 from ecommerce.core.rate_limit import RateLimitMiddleware
 from ecommerce.core.redis import redis_client
+from ecommerce.core.security.headers import SecurityHeadersMiddleware
 from ecommerce.modules.auth import router as auth
 from ecommerce.modules.brands import router as brands
 from ecommerce.modules.cart import router as cart
@@ -73,6 +75,9 @@ def create_app() -> FastAPI:
     app.middleware("http")(request_context)
     # Added last, so it is outermost and also counts 429s and 500s.
     app.add_middleware(MetricsMiddleware)
+    # Rejected hosts skip the limiter and the metrics; the headers wrap even that 400.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.http.allowed_hosts)
+    app.add_middleware(SecurityHeadersMiddleware)
     register_exception_handlers(app)
     app.include_router(health.router)
     app.include_router(metrics_router)

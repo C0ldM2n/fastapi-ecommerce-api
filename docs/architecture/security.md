@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Authentication and authorization (RBAC) are built. Rate limiting is built too, and so is dependency vulnerability scanning. Not built: security headers, CORS, the audit trail and idempotency; their sections below are design only and are marked so.
+Authentication and authorization (RBAC) are built. Rate limiting, dependency vulnerability scanning, a request body limit, trusted hosts and the basic security headers are built too. Not built: CORS, the HSTS and CSP headers, the audit trail and idempotency; their sections below are design only and are marked so.
 
 ## Authentication
 
@@ -126,20 +126,29 @@ For complex rules the alternative is **policy-based** authorization: a separate 
 
 ## Security Headers
 
-> Status: planned
+> Status: partially implemented
 
-Middleware (`src/ecommerce/core/security/headers.py`) adds:
+Built: a middleware (`src/ecommerce/core/security/headers.py`, outermost in the stack) adds these to every response, error responses and rejected hosts included:
+
+```
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Referrer-Policy: no-referrer
+```
+
+Not built, the design:
 
 ```
 Strict-Transport-Security: max-age=31536000; includeSubDomains
-X-Content-Type-Options: nosniff
-X-Frame-Options: DENY
-Referrer-Policy: strict-origin-when-cross-origin
 Content-Security-Policy: default-src 'none'; frame-ancestors 'none'
 Permissions-Policy: ...
 ```
 
-CSP `default-src 'none'` suits a pure API (no HTML). The admin UI and Swagger UI need separate exceptions.
+HSTS belongs to the proxy that terminates TLS, so the app does not send it. CSP `default-src 'none'` suits a pure API (no HTML), but the Swagger UI loads its script and styles from a CDN and needs exceptions of its own, so no CSP is set.
+
+### Trusted hosts
+
+Built: Starlette's `TrustedHostMiddleware` rejects a request whose `Host` header is not in `HTTP__ALLOWED_HOSTS` with a plain-text `400` (the second error that is not problem+json). The value is a JSON list, the port is ignored, and the default `["*"]` accepts any host. Set it for any deployment that is reachable from outside, and list every name the service is also called by inside the platform: `localhost` for the image `HEALTHCHECK` and the host the metrics scraper uses (`host.docker.internal` in the local stack), or those probes get `400`.
 
 ## CORS
 
@@ -190,7 +199,6 @@ The one setting that widens the exposure is on the Linux side. On Linux the dev 
 - ID parameters use `Annotated[int, Path(gt=0)]` or `Annotated[UUID, Path()]`
 - SQL injection is not possible (SQLAlchemy parameterized queries)
 - HTML in fields is escaped on the frontend; the backend stores it as-is, or sanitizes it with `bleach` if it ends up in HTML output
-- A request body is limited to `HTTP__MAX_BODY_SIZE` bytes (1 MiB by default) by Starlette's `RequestBodyLimitMiddleware`, innermost in the stack, so the rate limiter still counts the request. A chunked body is counted as it arrives and gets a `413` problem+json. When `Content-Length` already says it is too large, Starlette answers itself with a plain `text/plain` `413`, the one error that is not problem+json.
 - A request body is limited to `HTTP__MAX_BODY_SIZE` bytes (1 MiB by default) by Starlette's `RequestBodyLimitMiddleware`, innermost in the stack, so the rate limiter still counts the request. A chunked body is counted as it arrives and gets a `413` problem+json. When `Content-Length` already says it is too large, Starlette answers itself with a plain `text/plain` `413`, the one error that is not problem+json.
 
 ## Sensitive Data in Models
