@@ -3,6 +3,8 @@
 > Status: partially implemented
 >
 > Exists today: the project is generated from the Copier template [fastapi-service-template](https://github.com/darimanner/fastapi-service-template) and pulls its updates with `uvx copier update`.
+>
+> Not built: the boundary checks below as a CI guard. They are shell snippets that are run by hand today (last run on 2026-12-18: no violations).
 
 New services do not clone this repository. They start from the template, which holds the domain-free part: settings, logging, RFC 7807 errors, async SQLAlchemy and Alembic, Docker, CI, quality gates. This project is where generic pieces are proven on a real domain before they move into the template.
 
@@ -41,7 +43,7 @@ A `make new-module` generator would only automate duplication: every module woul
 
 ## Boundary checks
 
-Checks that can be automated (for example, in CI as a guard):
+Checks that could be automated (for example, in CI as a guard), and are not yet:
 
 ```bash
 # 1. core/, interfaces/, infrastructure/ do not import from modules/
@@ -51,7 +53,7 @@ Checks that can be automated (for example, in CI as a guard):
 for module in src/ecommerce/modules/*/; do
     name=$(basename "$module")
     if [ "$name" = "auth" ]; then continue; fi
-    ! grep -r "from ecommerce.modules\." "$module" | grep -v "from ecommerce.modules.auth"
+    ! grep -r "from ecommerce.modules\." "$module" | grep -v "from ecommerce.modules.$name\." | grep -v "from ecommerce.modules.auth"
 done
 
 # 3. Services do not import HTTPException
