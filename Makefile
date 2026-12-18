@@ -1,4 +1,4 @@
-.PHONY: install up down obs-up obs-down migrate revision admin run worker scheduler test check audit
+.PHONY: install up down obs-up obs-down migrate revision admin seed run worker scheduler test check audit
 
 install:
 	uv sync
@@ -26,6 +26,9 @@ revision:
 
 admin:
 	uv run python -m ecommerce.cli create-admin "$(email)"
+
+seed:
+	uv run python -m ecommerce.cli seed
 
 # Linux: Prometheus reaches the host at the docker0 address (`docker network inspect bridge`), so use
 # `make run BIND_HOST=172.17.0.1`; 0.0.0.0 also works but exposes the dev server and /metrics to the LAN.

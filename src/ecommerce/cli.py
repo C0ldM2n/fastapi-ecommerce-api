@@ -5,6 +5,8 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 import typer
 
+from ecommerce.cache import get_catalog_counts
+from ecommerce.config.settings import settings
 from ecommerce.core.db.sessions import engine, session_factory
 from ecommerce.core.exceptions.base import ConflictError
 from ecommerce.core.exceptions.db import map_integrity_error
@@ -12,6 +14,7 @@ from ecommerce.core.redis import redis_client
 from ecommerce.modules.auth.models import Role, User
 from ecommerce.modules.auth.schemas import RegisterRequest
 from ecommerce.modules.auth.service import AuthService
+from ecommerce.seed import seed_catalog
 from ecommerce.uow import AppUnitOfWork
 
 # Plain tracebacks: rich ones can print frame locals, i.e. the password.
@@ -68,6 +71,32 @@ def create_admin_command(email: str) -> None:
         typer.echo(exc.detail, err=True)
         raise typer.Exit(1) from None
     typer.echo(f"Admin {email.lower()} created")
+
+
+async def _seed_and_dispose() -> int:
+    try:
+        return await seed_catalog(
+            AppUnitOfWork(session_factory),
+            get_catalog_counts(redis_client),
+            settings.catalog.max_category_depth,
+        )
+    finally:
+        await engine.dispose()
+
+
+@app.command("seed")
+def seed_command() -> None:
+    """Create a demo catalog: brands, categories, products with variants. No users.
+
+    Run it once on an empty database; a second run stops with "already seeded".
+    An unreachable Redis only leaves the cached totals stale, the data is written.
+    """
+    try:
+        created = asyncio.run(_seed_and_dispose())
+    except ConflictError as exc:
+        typer.echo(f"Catalog already seeded: {exc.detail}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"Seeded {created} products")
 
 
 if __name__ == "__main__":
