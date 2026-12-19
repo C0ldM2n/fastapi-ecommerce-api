@@ -128,15 +128,17 @@ Both exporters use a 2 second timeout (the SDK default is 10 s, and no `OTEL_EXP
 
 The whole process of that script lived 4.9 to 5.0 s, about 0.9 s of it startup. With the old queue of 512 a closed port took 1.1 to 2.3 s, because one batch was all there was to drain; the larger queue trades that for a flat 4 s with any dead collector, in exchange for no drops under load (see [Limits](#limits-and-known-gaps)).
 
-Under traffic an export is usually in flight when shutdown begins, and the 4 s limit includes waiting for it. A local uvicorn under load (20 connections, SIGTERM at second 5, the same code, not the container):
+Under traffic an export is usually in flight when shutdown begins, and the 4 s limit includes waiting for it. `docker stop` of the API image under load (20 connections, `docker stop` at second 5, the container on the compose network, the dead collector on the host):
 
-| Collector | Time to exit | Runs |
-|-----------|--------------|------|
-| telemetry off | 0.13 to 0.18 s | 3 |
-| closed port, one SIGTERM to uvicorn | under 6 s; 4.15 to 4.23 s in the four runs timed one by one | 8 |
-| blackhole | 4.16 to 4.23 s | 3 |
+| Collector | `docker stop` wall time | Runs |
+|-----------|-------------------------|------|
+| telemetry off | 0.62 to 0.80 s | 6 |
+| closed port | 1.63 to 2.15 s | 6 |
+| blackhole | 3.93 to 4.39 s | 6 |
 
-Those last three runs and 9 more closed-port ones sent the SIGTERM to the whole process group of `uv run uvicorn`, so uvicorn got two signals. 5 of those 9 closed-port stops took 6.9 to 13.7 s, which the one-signal runs never did. It is the same two-signal setup as the [worker hang](#the-worker), and the cause was not found. `docker stop` was not measured again: the stop grace should stay above about 6 s, and the 10 s default of `docker stop` covers the 4.2 s measured with one signal. Local uvicorn exits with code 143 after a SIGTERM (the graceful shutdown completes, then uvicorn re-raises the signal); in the container, where uvicorn is PID 1, the exit code is 0. The SDK logs failed exports on stdout; those lines are not exported again.
+The stop grace should stay above about 6 s (the longest stop measured was 4.39 s); the 10 s default of `docker stop` covers it. Local uvicorn exits with code 143 after a SIGTERM (the graceful shutdown completes, then uvicorn re-raises the signal); in the container, where uvicorn is PID 1, the exit code is 0. The SDK logs failed exports on stdout; those lines are not exported again.
+
+A local uvicorn started with `uv run` and stopped with a group SIGTERM sometimes took 6.9 to 16 s instead of 4.2 s: 5 of 9 and 3 of 8 runs with a closed port, 1 of 24 with telemetry off. Those stops are not the drain. The log and a dump of the asyncio tasks 2.5 s into the stop showed uvicorn still waiting for in-flight requests, which were waiting for new PostgreSQL connections that had been opening for seconds. The same happens without the app: 15 concurrent `asyncpg.connect` calls to the compose database, 60 rounds, took over 1 s in 29 of 900 connects and up to 5 s with `ssl=disable` (0.37 s at most with SSL on, though a stalled connect was also caught inside the SSL negotiation in the app), a pattern of lost SYN packets at the published database port of Docker on macOS (OrbStack), not confirmed and not pursued further. It does not depend on telemetry and does not happen on the compose network, where the container runs above showed no outlier.
 
 A stopped Tempo is a different case: the collector sits in between and retries. With Tempo stopped for 31 s while the API served requests, all 80 requests sent during the outage and shortly after it had their trace in Tempo afterwards, the collector logged `Exporting failed. Will retry the request after interval.` for traces only, and the API did not notice. A Loki outage, the retry limits and restarts are in [Outages and restarts](#outages-and-restarts). A collector that is stopped (not Tempo) loses what the app sends meanwhile: spans sent while it was down never arrived, spans after its restart did.
 
