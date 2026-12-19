@@ -41,6 +41,11 @@ class TelemetrySettings(BaseModel):
 
 class DatabaseSettings(BaseModel):
     url: Annotated[PostgresDsn, UrlConstraints(allowed_schemes=["postgresql+asyncpg"])]
+    # Per process, and the defaults are SQLAlchemy's own. Sum of the sizes over every
+    # API, worker and scheduler process must stay below the server's max_connections.
+    pool_size: int = Field(5, ge=1)
+    max_overflow: int = Field(10, ge=0)
+    pool_timeout: float = Field(30, gt=0)  # seconds to wait for a free connection
 
 
 class RedisSettings(BaseModel):
@@ -56,6 +61,8 @@ class AuthSettings(BaseModel):
 
 class CatalogSettings(BaseModel):
     max_category_depth: int = Field(5, ge=1)
+    # Seconds a client may reuse a brand or category read; a write shows up after this.
+    cache_max_age: int = Field(60, ge=0)
 
 
 class OrderSettings(BaseModel):
@@ -91,6 +98,14 @@ class RateLimitSettings(BaseModel):
     registration: RateSetting = Rate(3, 3600)
 
 
+class HttpSettings(BaseModel):
+    # Bytes; the largest legitimate body is a batch of 100 variants, far below this.
+    max_body_size: int = Field(1024 * 1024, ge=1)
+    # Accepted Host header values (port ignored); "*" accepts any. As an env var it is
+    # JSON: HTTP__ALLOWED_HOSTS='["api.example.com", "localhost"]'.
+    allowed_hosts: list[str] = ["*"]
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_nested_delimiter="__", extra="ignore"
@@ -102,6 +117,7 @@ class Settings(BaseSettings):
     catalog: CatalogSettings = CatalogSettings()
     orders: OrderSettings = OrderSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
+    http: HttpSettings = HttpSettings()
     # Validating an empty default reports DATABASE__URL instead of DATABASE.
     database: DatabaseSettings = Field(default_factory=dict, validate_default=True)
     redis: RedisSettings = Field(default_factory=dict, validate_default=True)

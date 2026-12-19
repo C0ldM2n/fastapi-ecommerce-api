@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 
 from ecommerce.core.crud import CRUDService
+from ecommerce.core.http_cache import public_cache
 from ecommerce.core.pagination.offset import OffsetParams, Page
 from ecommerce.modules.auth.deps import requires
 from ecommerce.modules.auth.permissions import Permission
@@ -25,7 +26,9 @@ def get_service(uow: UoW) -> BrandService:
 
 Service = Annotated[BrandService, Depends(get_service)]
 
-router = APIRouter(prefix="/brands", tags=["brands"])
+router = APIRouter(
+    prefix="/brands", tags=["brands"], dependencies=[Depends(public_cache)]
+)
 admin_router = APIRouter(
     prefix="/admin/brands",
     tags=["admin"],

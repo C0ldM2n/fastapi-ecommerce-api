@@ -7,16 +7,17 @@ A production-grade e-commerce REST API built with FastAPI, SQLAlchemy and Postgr
 
 ## Features
 
-Work in progress. The v1 scope:
+v1 is complete:
 
-- Catalog (done): category tree with cycle and depth checks, brands, products with variants (SKU, price, stock, options), a public listing with filters, keyset pages and totals from a Redis count cache
-- Accounts (done): registration, login, refresh token rotation, `/users/me`, and role-based permissions on the admin write routes; the first admin is created with `make admin`
-- Cart (done): one cart per customer with a soft stock check; lines show the current price and an `available` flag
-- Checkout (done): `POST /api/v1/orders` turns the cart into an order and reserves stock in one transaction with a conditional update, so the last unit is sold once; orders are listed with keyset pages and are visible only to their owner
-- Order status changes (done): a state machine (pending, paid, shipped, delivered, cancelled) where each change is one compare-and-set `UPDATE`, so racing changes have exactly one winner; a customer cancels their own pending order and the stock returns in the same transaction; admins list all orders and move them along the graph with `PATCH /api/v1/admin/orders/{id}`
-- Reservation expiry (done): a Taskiq scheduler fires a sweep every minute that cancels pending orders past their `expires_at` and returns the stock, one transaction per order, safe against racing payments and cancels; run it with `make worker` and `make scheduler`
-- Rate limiting (done): a sliding window counter in Redis, a global per-IP limit on `/api/` and stricter limits on login and registration; the global limit fails open and the auth limits fail closed when Redis is down
-- Observability (done): JSON logs with a request id and trace ids and masked secrets, Prometheus metrics at `/metrics` (requests by route template, database pool, orders, stock reservation failures), and OpenTelemetry traces and logs over OTLP from the API and the worker when `TELEMETRY__ENDPOINT` is set; a local stack (collector, Tempo, Loki, Prometheus, Grafana) with one dashboard runs under the compose profile `observability`
+- Catalog: category tree with cycle and depth checks, brands, products with variants (SKU, price, stock, options), a public listing with filters, keyset pages and totals from a Redis count cache
+- Accounts: registration, login, refresh token rotation, `/users/me`, and role-based permissions on the admin write routes; the first admin is created with `make admin`
+- Cart: one cart per customer with a soft stock check; lines show the current price and an `available` flag
+- Checkout: `POST /api/v1/orders` turns the cart into an order and reserves stock in one transaction with a conditional update, so the last unit is sold once; orders are listed with keyset pages and are visible only to their owner
+- Order status changes: a state machine (pending, paid, shipped, delivered, cancelled) where each change is one compare-and-set `UPDATE`, so racing changes have exactly one winner; a customer cancels their own pending order and the stock returns in the same transaction; admins list all orders and move them along the graph with `PATCH /api/v1/admin/orders/{id}`
+- Reservation expiry: a Taskiq scheduler fires a sweep every minute that cancels pending orders past their `expires_at` and returns the stock, one transaction per order, safe against racing payments and cancels; run it with `make worker` and `make scheduler`
+- Rate limiting: a sliding window counter in Redis, a global per-IP limit on `/api/` and stricter limits on login and registration; the global limit fails open and the auth limits fail closed when Redis is down
+- Observability: JSON logs with a request id and trace ids and masked secrets, Prometheus metrics at `/metrics` (requests by route template, database pool, orders, stock reservation failures), and OpenTelemetry traces and logs over OTLP from the API and the worker when `TELEMETRY__ENDPOINT` is set; a local stack (collector, Tempo, Loki, Prometheus, Grafana) with one dashboard runs under the compose profile `observability`
+- Compression: responses of 1000 bytes and more are compressed with zstd, brotli or gzip, whichever the client accepts first in that order
 
 ## Stack
 
@@ -32,6 +33,22 @@ Work in progress. The v1 scope:
 
 A modular monolith with a layered flow: router, service, repository, Unit of Work. See [docs/architecture.md](docs/architecture.md) and the [architecture decision records](docs/adr/README.md).
 
+```mermaid
+flowchart LR
+    client(["Client"]) --> api
+    subgraph api["API process"]
+        mw["Middleware: rate limit, metrics"] --> router["Router"] --> service["Service"] --> uow["Unit of Work and repositories"]
+    end
+    uow --> pg[("PostgreSQL")]
+    api -.-> |"rate limit, tokens, count cache"| redis[("Redis")]
+    scheduler["Taskiq scheduler"] --> redis
+    redis --> worker["Taskiq worker"]
+    worker -- "expiry sweep" --> pg
+    api -.-> |"OTLP"| obs["Collector, Tempo, Loki, Grafana"]
+    worker -.-> |"OTLP"| obs
+    prom["Prometheus"] -.-> |"scrapes /metrics"| api
+```
+
 ## Requirements
 
 - Python 3.14
@@ -46,10 +63,14 @@ make install
 cp .env.example .env
 make up
 make migrate
+make seed
 make admin email=admin@example.com
+make run
 ```
 
-`make install` sets up the git hooks, so run it inside a git repository. `make admin` creates the first admin (write routes need an admin token); it asks for the password, or reads `ADMIN_PASSWORD`.
+Then open http://127.0.0.1:8000/docs (Swagger UI): the catalog is public, so `GET /api/v1/products` works right away. To use the write routes, log in with the admin you created at `POST /api/v1/auth/login` and authorize with the access token.
+
+`make install` sets up the git hooks, so run it inside a git repository. `make seed` creates a demo catalog (4 brands, 6 categories, 24 products with 60 variants) and no users; run it once on an empty database. `make admin` creates the first admin (write routes need an admin token); it asks for the password, or reads `ADMIN_PASSWORD`.
 
 ## Make targets
 
@@ -63,11 +84,13 @@ make admin email=admin@example.com
 | `make migrate` | `alembic upgrade head`: applies all migrations |
 | `make revision m="..."` | `alembic revision --autogenerate`: new migration from model changes |
 | `make admin email=...` | `python -m ecommerce.cli create-admin`: creates a user with the admin role |
+| `make seed` | `python -m ecommerce.cli seed`: creates a demo catalog, no users; once, on an empty database |
 | `make run` | `fastapi dev`: dev server with reload on http://127.0.0.1:8000 |
 | `make worker` | `taskiq worker`: runs the background tasks (the expiry sweep); needs Redis |
 | `make scheduler` | `taskiq scheduler`: fires the sweep every minute; run exactly one |
 | `make test` | `pytest --cov`: tests on throwaway PostgreSQL and Redis containers, fails below 85% coverage |
 | `make check` | `pre-commit run --all-files`: ruff, mypy, lock check, file hygiene |
+| `make audit` | `pip-audit` over the locked runtime dependencies |
 
 ## Run
 
@@ -96,7 +119,10 @@ The tests start PostgreSQL and Redis in containers, so Docker must be running. T
 ```bash
 make check   # pre-commit hooks: ruff, mypy, lock check
 make test
+make audit   # known vulnerabilities in the locked runtime dependencies
 ```
+
+CI runs all three on every pull request, and `make test` fails below 85% coverage.
 
 ## Migrations
 

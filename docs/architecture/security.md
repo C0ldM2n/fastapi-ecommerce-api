@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Authentication and authorization (RBAC) are built. Rate limiting is built too. Security headers, CORS, dependency vulnerability scanning, the audit trail and idempotency are planned; their sections below are design only and are marked so.
+Authentication and authorization (RBAC) are built. Rate limiting, dependency vulnerability scanning, a request body limit, trusted hosts and the basic security headers are built too. Not built: CORS, the HSTS and CSP headers, the audit trail and idempotency; their sections below are design only and are marked so.
 
 ## Authentication
 
@@ -38,6 +38,7 @@ Redis errors map to 503 through the global handler: authentication fails closed 
 - If the database or Redis fails right after `GETDEL`, the old refresh token is already spent and the user logs in again.
 - Refresh token reuse detection (revoking the whole token family when a spent token is replayed) is not built.
 - Login and register are limited per client IP (5 per minute and 3 per hour by default), because each attempt costs one argon2 hash (about 64 MiB of memory, run in the default thread pool). The limit is by IP only: there is no per-email limit, so guessing one account's password from many addresses is not caught. If Redis is down these two endpoints return 503 rather than skip the limit.
+- Responses are compressed. The responses that carry tokens (login, refresh) reflect no request input, so BREACH has no attacker-chosen text next to the secret to measure; that holds for zstd, brotli and gzip alike.
 
 ### CSRF and enumeration
 
@@ -125,20 +126,29 @@ For complex rules the alternative is **policy-based** authorization: a separate 
 
 ## Security Headers
 
-> Status: planned
+> Status: partially implemented
 
-Middleware (`src/ecommerce/core/security/headers.py`) adds:
+Built: a middleware (`src/ecommerce/core/security/headers.py`, outermost in the stack) adds these to every response, error responses and rejected hosts included:
+
+```
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Referrer-Policy: no-referrer
+```
+
+Not built, the design:
 
 ```
 Strict-Transport-Security: max-age=31536000; includeSubDomains
-X-Content-Type-Options: nosniff
-X-Frame-Options: DENY
-Referrer-Policy: strict-origin-when-cross-origin
 Content-Security-Policy: default-src 'none'; frame-ancestors 'none'
 Permissions-Policy: ...
 ```
 
-CSP `default-src 'none'` suits a pure API (no HTML). The admin UI and Swagger UI need separate exceptions.
+HSTS belongs to the proxy that terminates TLS, so the app does not send it. CSP `default-src 'none'` suits a pure API (no HTML), but the Swagger UI loads its script and styles from a CDN and needs exceptions of its own, so no CSP is set.
+
+### Trusted hosts
+
+Built: Starlette's `TrustedHostMiddleware` rejects a request whose `Host` header is not in `HTTP__ALLOWED_HOSTS` with a plain-text `400` (the second error that is not problem+json). The value is a JSON list, the port is ignored, and the default `["*"]` accepts any host. Set it for any deployment that is reachable from outside, and list every name the service is also called by inside the platform: `localhost` for the image `HEALTHCHECK` and the host the metrics scraper uses (`host.docker.internal` in the local stack), or those probes get `400`.
 
 ## CORS
 
@@ -189,6 +199,7 @@ The one setting that widens the exposure is on the Linux side. On Linux the dev 
 - ID parameters use `Annotated[int, Path(gt=0)]` or `Annotated[UUID, Path()]`
 - SQL injection is not possible (SQLAlchemy parameterized queries)
 - HTML in fields is escaped on the frontend; the backend stores it as-is, or sanitizes it with `bleach` if it ends up in HTML output
+- A request body is limited to `HTTP__MAX_BODY_SIZE` bytes (1 MiB by default) by Starlette's `RequestBodyLimitMiddleware`, innermost in the stack, so the rate limiter still counts the request. A chunked body is counted as it arrives and gets a `413` problem+json. When `Content-Length` already says it is too large, Starlette answers itself with a plain `text/plain` `413`, the one error that is not problem+json.
 
 ## Sensitive Data in Models
 
@@ -199,11 +210,13 @@ The one setting that widens the exposure is on the Linux side. On Linux the dev 
 
 ## Dependency Vulnerabilities
 
-> Status: planned
+> Status: implemented
 
-CI runs `pip-audit` (or `uv audit` once it stabilizes) and fails on known CVEs.
+CI runs `make audit`, which exports the locked runtime dependencies (`uv export --no-dev`) and checks them with `pip-audit` (version pinned in the `Makefile`) against the known-vulnerabilities databases; a finding fails the build. Dev tools are not audited by this step. `uv audit` would do the same without the export, but uv marks it experimental, so it is not used yet.
 
-`dependabot` or `renovate` open automatic PRs to update dependencies.
+Dependabot opens the update PRs. `.github/dependabot.yml` sets weekly version updates for the `uv` and `github-actions` ecosystems, minor and patch updates grouped per ecosystem, and a 7-day cooldown: a release younger than a week is not proposed, which is the main defense against a hijacked release. Security updates bypass the cooldown and are switched on in the repository settings, not in the file.
+
+Vulnerabilities in this project itself are reported privately, see [SECURITY.md](../../SECURITY.md).
 
 ## Audit Trail
 

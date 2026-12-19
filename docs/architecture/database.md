@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation, the status changes and the expiry sweep. Planned: the soft delete, audit and versioned mixins.
+Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation, the status changes and the expiry sweep. Not built: the soft delete, audit and versioned mixins; their sections describe a design.
 
 ## Base & Naming Convention
 
@@ -118,7 +118,14 @@ Optimistic locking, for rare high-contention tables (inventory, balance).
 `src/ecommerce/core/db/sessions.py`:
 
 ```python
-engine = create_async_engine(str(settings.database.url), pool_pre_ping=True)
+engine = create_async_engine(
+    str(settings.database.url),
+    pool_pre_ping=True,
+    pool_size=settings.database.pool_size,
+    max_overflow=settings.database.max_overflow,
+    pool_timeout=settings.database.pool_timeout,
+    hide_parameters=not settings.logger.debug,
+)
 session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
 
@@ -134,6 +141,7 @@ Important:
 
 - `expire_on_commit=False` is critical for async, otherwise reading attributes after a commit triggers implicit IO
 - `pool_pre_ping=True` checks the connection before use (protection against closed connections)
+- The pool is per process: `DATABASE__POOL_SIZE`, `DATABASE__MAX_OVERFLOW` and `DATABASE__POOL_TIMEOUT` default to SQLAlchemy's 5, 10 and 30 seconds. Every API process, the worker and the scheduler each hold their own pool, so their `pool_size + max_overflow` summed must stay below the PostgreSQL `max_connections` (100 by default)
 
 ## Repository
 

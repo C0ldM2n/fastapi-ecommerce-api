@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: Redis (`core/redis.py`), the count cache (`core/counts.py`) and background tasks (`core/tasks.py`, the reservation expiry sweep in `modules/orders/tasks.py`). Planned: the `CacheBackend` abstraction, entity caching, HTTP caching and tasks that send email or webhooks.
+Implemented: Redis (`core/redis.py`), the count cache (`core/counts.py`) and background tasks (`core/tasks.py`, the reservation expiry sweep in `modules/orders/tasks.py`). Not built: the `CacheBackend` abstraction, entity caching, invalidation through events, `ETag` and `304` revalidation (only `Cache-Control` on brand and category reads is built, see [HTTP caching](#http-caching)) and tasks that send email or webhooks. The sections about them describe a design.
 
 ## Count cache
 
@@ -82,7 +82,9 @@ This keeps cache invalidation separate from ProductService: it knows nothing abo
 
 ### HTTP caching
 
-For GET endpoints: ETag + `Cache-Control`. A middleware computes a hash of the response body, sets `ETag`, and returns `304` on the next request with `If-None-Match`. This reduces load on the DB, not on the CDN.
+Built: brand and category reads send `Cache-Control: public, max-age=60` (`CATALOG__CACHE_MAX_AGE`, the `public_cache` dependency in `core/http_cache.py`), so a write to a brand or a category reaches a client after at most that many seconds. Product reads send no caching header, because stock changes with every order. Errors are never cacheable.
+
+Not built, the design: for GET endpoints, ETag + `Cache-Control`. A middleware computes a hash of the response body, sets `ETag`, and returns `304` on the next request with `If-None-Match`. This reduces load on the DB, not on the CDN.
 
 ## Background Tasks
 

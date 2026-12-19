@@ -20,6 +20,7 @@ dependencies = [
     "pyjwt>=2.15.1",
     "redis>=8.1.0",
     "sqlalchemy[asyncio]>=2.1.8",
+    "starlette-compress>=3.0.2",
     "structlog>=26.1.0",
     "taskiq>=0.13.0",
     "taskiq-redis>=1.2.4",
@@ -29,6 +30,12 @@ dependencies = [
 [build-system]
 requires = ["uv_build>=0.13.4,<0.14"]
 build-backend = "uv_build"
+
+[tool.uv]
+# Releases younger than a week are not resolved: the main defense against a hijacked release.
+exclude-newer = "7 days"
+# The floor of the type stubs was raised before the cooldown existed; drop this after 2026-12-24.
+exclude-newer-package = { types-pyyaml = false }
 
 [tool.uv.build-backend]
 # Short import name; the distribution keeps the repository's name.
