@@ -1,10 +1,12 @@
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 import logging
 import os
 import socket
 import subprocess
 import sys
+import threading
+import time
 from typing import Any, NamedTuple, cast
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid7
@@ -12,12 +14,18 @@ from uuid import uuid7
 from httpx import AsyncClient
 from opentelemetry import logs as otel_logs, trace
 from opentelemetry.logs import SeverityNumber
+from opentelemetry.sdk.logs import LoggerProvider
 from opentelemetry.sdk.logs.export import (
     InMemoryLogRecordExporter,
     SimpleLogRecordProcessor,
 )
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
+    SimpleSpanProcessor,
+    SpanExporter,
+    SpanExportResult,
+)
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind
 from pydantic import HttpUrl
@@ -40,6 +48,9 @@ from ecommerce.core.observability.logging import (
 )
 from ecommerce.core.observability.metrics import skip_telemetry
 from ecommerce.core.observability.telemetry import (
+    MAX_QUEUE_SIZE,
+    SHUTDOWN_TIMEOUT,
+    Telemetry,
     otlp_processors,
     setup_telemetry,
     start_telemetry,
@@ -794,3 +805,62 @@ def test_dead_collector_neither_fails_requests_nor_hangs_shutdown(
     ]
     # One 2 s batch per signal; a 10 s timeout or an unbounded queue is above this.
     assert float(timing.removeprefix("SHUTDOWN_SECONDS=")) < 6
+
+
+class BlackholeExporter(SpanExporter):
+    """Takes a batch and never answers until released."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        self.release.wait(30)
+        return SpanExportResult.FAILURE
+
+
+def telemetry_with(exporter: SpanExporter) -> tuple[Telemetry, TracerProvider]:
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(
+        BatchSpanProcessor(exporter, max_queue_size=MAX_QUEUE_SIZE)
+    )
+    return Telemetry(tracer_provider, LoggerProvider(), redis_instrumented=False), (
+        tracer_provider
+    )
+
+
+def emit_spans(provider: TracerProvider, count: int) -> None:
+    tracer = provider.get_tracer("burst")
+    for _ in range(count):
+        tracer.start_span("burst").end()
+
+
+def test_shutdown_with_a_blackhole_exporter_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The session fixture owns the real instrumentation; do not uninstrument it.
+    monkeypatch.setattr(telemetry, "SQLAlchemyInstrumentor", Mock())
+    exporter = BlackholeExporter()
+    installed, tracer_provider = telemetry_with(exporter)
+    emit_spans(tracer_provider, 3000)
+
+    started = time.perf_counter()
+    try:
+        installed.shutdown()
+        elapsed = time.perf_counter() - started
+    finally:
+        exporter.release.set()
+
+    assert elapsed < SHUTDOWN_TIMEOUT + 1
+
+
+def test_shutdown_flushes_everything_with_a_live_exporter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(telemetry, "SQLAlchemyInstrumentor", Mock())
+    exporter = InMemorySpanExporter()
+    installed, tracer_provider = telemetry_with(exporter)
+    emit_spans(tracer_provider, 1500)
+
+    installed.shutdown()
+
+    assert len(exporter.get_finished_spans()) == 1500
