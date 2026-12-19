@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from threading import Thread
+from time import monotonic
 
 from opentelemetry import logs, trace
 from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
@@ -17,8 +19,10 @@ from ecommerce.core.db.sessions import engine
 
 # The exporter default is 10 s: a dead collector would stall shutdown that long.
 EXPORT_TIMEOUT = 2
-# Shutdown drains the queue at one export try per 512-record batch, so keep it to one.
-MAX_QUEUE_SIZE = 512
+MAX_QUEUE_SIZE = 2048
+# Total wait for both providers to drain: with a dead collector every queued batch costs
+# one export timeout, and the queue holds four batches.
+SHUTDOWN_TIMEOUT = 4
 
 
 @dataclass(frozen=True)
@@ -28,9 +32,16 @@ class Telemetry:
     redis_instrumented: bool
 
     def shutdown(self) -> None:
-        # Stopping a provider flushes what its batch processor still holds.
-        self.tracer_provider.shutdown()
-        self.logger_provider.shutdown()
+        # Stopping a provider flushes what its batch processor still holds. Both run at
+        # once and are given up on after SHUTDOWN_TIMEOUT: the drain only outlasts it
+        # when the collector is dead, and daemon threads do not hold the process.
+        providers = (self.tracer_provider, self.logger_provider)
+        threads = [Thread(target=p.shutdown, daemon=True) for p in providers]
+        for thread in threads:
+            thread.start()
+        deadline = monotonic() + SHUTDOWN_TIMEOUT
+        for thread in threads:
+            thread.join(max(0.0, deadline - monotonic()))
         SQLAlchemyInstrumentor().uninstrument()
         if self.redis_instrumented:
             RedisInstrumentor().uninstrument()
